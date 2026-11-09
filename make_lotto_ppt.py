@@ -211,6 +211,12 @@ def parse(out):
     m = re.search(r"최근 (\d+)회차 추천 순위별", out)
     r["dist_weeks"] = m[1] if m else "?"
 
+    # 필출 후보(5게임에 게임당 2개씩 분산 배치) + 실제 커버 결과
+    m = re.search(r"필출 후보 \d+개: \[([\d,\s]+)\]", out)
+    r["cover"] = [int(x) for x in m[1].split(",")] if m else []
+    m = re.search(r"필출 커버: 후보 (\d+)개 중 (\d+)개.*?확률 ([\d.]+)%(.*)", out)
+    r["cover_res"] = (int(m[1]), int(m[2]), m[3], m[4].strip()) if m else None
+
     r["games"] = []  # (라벨, [번호6])
     for ln in out.splitlines():
         m = re.search(r"\[(.) 게임\]\s*([\d,\s]+?)\s*\(", ln)
@@ -701,7 +707,10 @@ def slide_games(r):
     sh.append(textbox(fid, "title", 400000, 200000, W - 800000, 650000,
                       run(title, 2200, HDR, True))); fid += 1
     sh.append(textbox(fid, "sub", 400000, 820000, W - 800000, 360000,
-                      run("로또 용지(7열×7행) · 빨강 = 선택 번호 · 세로열 최대 2개", 1200, "808080"))); fid += 1
+                      run("로또 용지(7열×7행) · 빨강 = 선택 번호 · 세로열 최대 2개 · 아래 번호 중 ", 1200, "808080")
+                      + run("주황 굵게", 1200, "E36C09", True)
+                      + run(" = 필출 후보(게임당 2개 분산)", 1200, "808080"))); fid += 1
+    cover = set(r.get("cover") or [])
 
     margin = 400000
     gw = gh = 300000 * 7
@@ -714,9 +723,25 @@ def slide_games(r):
         sh.append(grid_table(fid, f"grid{label}", x, gy, set(nums))); fid += 1
         total, odd = sum(nums), sum(1 for n in nums if n % 2)
         sh.append(textbox(fid, f"num{label}", x, gy + gh + 100000, gw, 400000,
-                          run(" ".join(f"{n:02d}" for n in nums), 1100, "1F3864", True), algn="ctr")); fid += 1
+                          "".join(run(f"{n:02d} ", 1200 if n in cover else 1100,
+                                      "E36C09" if n in cover else "1F3864", True) for n in nums),
+                          algn="ctr")); fid += 1
         sh.append(textbox(fid, f"meta{label}", x, gy + gh + 520000, gw, 360000,
                           run(f"합 {total} · 홀{odd}:짝{6 - odd}", 1000, "808080"), algn="ctr")); fid += 1
+    if r.get("cover"):
+        cr = r.get("cover_res")
+        prob = f"{cr[2]}%" if cr else "?"
+        msg = (f"필출 후보 {len(r['cover'])}개: " + ", ".join(f"{n:02d}" for n in sorted(r["cover"]))
+               + f"  →  5게임에 {cr[1] if cr else '?'}개 포함 · 이 중 1개 이상 출현 이론 확률 {prob}")
+        if cr and cr[3]:
+            msg += f"  {cr[3]}"
+        note = ("※ 24개 선택법 백테스트 결과 어떤 3수도 무작위(35.6%)를 넘지 못함 → 후보를 10개로 늘려 확률 확보 "
+                "(10개 80.1% · 최근 300회 실측 83.3%). 확률이며 보장이 아님.")
+        y0 = gy + gh + 950000
+        sh.append(textbox(fid, "cover", margin, y0, W - 2 * margin, 380000,
+                          run(msg, 1300, "E36C09", True))); fid += 1
+        sh.append(textbox(fid, "covernote", margin, y0 + 380000, W - 2 * margin, 360000,
+                          run(note, 1000, "808080"))); fid += 1
     return wrap_slide(sh)
 
 

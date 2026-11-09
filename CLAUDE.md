@@ -23,6 +23,8 @@ java -cp out/production/mskim LottoPatternAnalyzer
 
 There are no tests, no linter config, and no CI.
 
+`pick3_backtest.py` (stdlib only, `python3 pick3_backtest.py`) walk-forward backtests 24 simple ways of choosing 3 numbers against the 35.6% random baseline (train 301–900, test 901–). Finding: no method beats random out of sample, and the Java ensemble's top-3 also lands ~34–35%. Use it to vet any new "must-pick" idea before wiring it in.
+
 ## Critical data-path constraint
 
 `LottoPatternAnalyzer.loadDrawData` hard-codes the relative path `src/resources/lotto.csv`. The program **must be launched with the project root as the working directory** or it will print "데이터를 로드할 수 없습니다." and exit. If you change the launch CWD or move the CSV, update the literal in `LottoPatternAnalyzer.main` (line ~37).
@@ -54,7 +56,8 @@ Patterns currently registered include the 20 originals (이월수, 이웃수, �
 3. **Rank-group distribution** (`analyzeRankDistribution`) — for each of the last 15 weeks, score all 45 numbers using the full ensemble, bucket actual winning numbers into rank groups (`1-5위`, `6-10위`, … `41-45위`), and emit per-group hit percentages.
 4. **Final scoring pass** on the full history, applying the rank-group factor: numbers in the best-performing group are boosted by `(1 + p × 0.2)`, worst-performing group penalized by `(1 - p × 0.1)`.
 5. Print numbers 1..45 ranked with contributing-pattern tags.
-6. **Game generation** (`generateValidGames`) — repeatedly shuffle the top-25 pool and pick 6 until 5 distinct games satisfy: sum ∈ [100, 180], odd count ∈ [2, 4], **low count (≤22) ∈ [2, 4]**, **distinct last-digits ≥ 4**, ≥1 prime, ≥1 multiple of 3, and no consecutive pair that already appeared consecutively in the latest draw (`containsConsecutiveCarryOver`). Capped at 100k attempts; can produce fewer than 5 games if constraints are too tight.
+6. **필출 후보 cover** — `COVER_SIZE` (10) candidates = 간격5회 numbers first, then top-ranked non-vetoed numbers. `generateDistributionGames` forces them 2 per game as disjoint pairs (other games' candidates are zero-weighted in each game's free slots), so the 5 games jointly contain all 10 → P(≥1 appears) = 1−C(35,6)/C(45,6) = 80.1% (last 300 draws measured 83.3%). Output lines `※ 필출 후보 …` / `※ 필출 커버 …` are parsed by `make_lotto_ppt.py` onto the games slide.
+7. **Game generation** (`generateValidGames`) — repeatedly shuffle the top-25 pool and pick 6 until 5 distinct games satisfy: sum ∈ [100, 180], odd count ∈ [2, 4], **low count (≤22) ∈ [2, 4]**, **distinct last-digits ≥ 4**, ≥1 prime, ≥1 multiple of 3, and no consecutive pair that already appeared consecutively in the latest draw (`containsConsecutiveCarryOver`). Capped at 100k attempts; can produce fewer than 5 games if constraints are too tight.
 
 ### Conventions
 

@@ -284,13 +284,35 @@ public class LottoPatternAnalyzer {
         //  - 후보: 45개 전체를 '순위그룹 당첨확률'에 비례해 가중 추출 (상위 25개 하드컷 제거)
         //  - 필터: 과거 당첨 이력의 중심 밀집구간(고확률)에서 임계값 자동 산출
         //  - 채택: 통과 조합 중 적합도(분포 정렬도) 상위 5개 (무작위 채택 제거)
+        // 필출 후보 COVER_SIZE개: 간격5회 필수번호를 먼저, 나머지는 종합 순위 상위(제외수 veto 제외)로 채운다.
+        //  백테스트 결과 어떤 3수 선택법도 무작위(35.6%)를 넘지 못했으므로, '하나는 나오게'의 실질 수단은
+        //  후보 개수를 늘리고 5게임이 후보 전체를 빠짐없이 나눠 담게 하는 것이다(10개 → 80.1%).
+        List<Integer> coverList = new ArrayList<>();
+        for (int n : gapMustSet)
+            if (coverList.size() < COVER_SIZE && finalScores.getOrDefault(n, 0.0) > -1000) coverList.add(n);
+        for (int n : topNumbers) {
+            if (coverList.size() >= COVER_SIZE) break;
+            if (!coverList.contains(n) && finalScores.getOrDefault(n, 0.0) > -1000) coverList.add(n);
+        }
+        System.out.printf("※ 필출 후보 %d개: %s (이 중 1개 이상 당첨번호 출현 이론 확률 %.1f%%)\n",
+                coverList.size(), new TreeSet<>(coverList), coverProbability(coverList.size()) * 100);
+
         GameFilter filter = GameFilter.fromHistory(drawHistory);
         List<List<Integer>> finalGames =
-                generateDistributionGames(topNumbers, finalScores, rankDistribution, filter, latestDraw, 5, cycleSet, gapMustSet);
+                generateDistributionGames(topNumbers, finalScores, rankDistribution, filter, latestDraw, 5, cycleSet, coverList);
 
         System.out.println("----------------------------------------------------------");
-        System.out.println("⚙️ [최종 5게임 — 분포 가중 추출 + 고확률 필터 + 세로열 2개↓ + 주기300 필수 + 간격5회 필수 + 적합도 상위]");
+        System.out.println("⚙️ [최종 5게임 — 필출 후보 분산 배치(게임당 2개) + 고확률 필터 + 세로열 2개↓ + 주기300 필수 + 적합도 상위]");
         System.out.println(filter.describe());
+        {
+            Set<Integer> inGames = new HashSet<>();
+            for (List<Integer> g : finalGames) inGames.addAll(g);
+            List<Integer> covered = new ArrayList<>(), missed = new ArrayList<>();
+            for (int n : coverList) (inGames.contains(n) ? covered : missed).add(n);
+            System.out.printf("※ 필출 커버: 후보 %d개 중 %d개가 5게임에 포함 → 1개 이상 출현 이론 확률 %.1f%%%s\n",
+                    coverList.size(), covered.size(), coverProbability(covered.size()) * 100,
+                    missed.isEmpty() ? "" : " (미포함: " + missed + ")");
+        }
         System.out.println("----------------------------------------------------------");
         char gameLabel = 'A';
         for (List<Integer> game : finalGames) {
@@ -571,7 +593,7 @@ public class LottoPatternAnalyzer {
     private static List<List<Integer>> generateDistributionGames(
             List<Integer> rankedNumbers, Map<Integer, Double> finalScores,
             Map<String, Double> rankDistribution, GameFilter filter,
-            LottoDraw latestDraw, int requiredGames, Set<Integer> cycleSet, Set<Integer> mustInclude) {
+            LottoDraw latestDraw, int requiredGames, Set<Integer> cycleSet, List<Integer> mustInclude) {
 
         appliedTier = null; // 이번 호출에서 실제로 적용된 다양성 단계를 새로 기록한다.
 
@@ -588,10 +610,10 @@ public class LottoPatternAnalyzer {
             weight[n] *= (rank <= 15 ? TIER_TOP : rank <= 30 ? TIER_MID : TIER_BOT);
         }
 
-        // 필수 포함(간격5회 반복) 번호를 강한순(반복수 큰 순)으로 시드 후보에 정렬. 6개를 넘으면 앞 6개만.
+        // 필출 후보(우선순위 순)를 시드로. COVER_SIZE개를 넘으면 앞에서부터만.
         List<Integer> seedAll = new ArrayList<>();
-        for (int m : (mustInclude == null ? Collections.<Integer>emptySet() : mustInclude)) {
-            if (seedAll.size() >= 6) break;
+        for (int m : (mustInclude == null ? Collections.<Integer>emptyList() : mustInclude)) {
+            if (seedAll.size() >= COVER_SIZE) break;
             if (m >= 1 && m <= 45) seedAll.add(m);
         }
 
@@ -626,18 +648,26 @@ public class LottoPatternAnalyzer {
             // 3) 회전: 게임마다 forceCount개의 '서로 다른' 부분집합을 순환창으로 강제 →
             //    필수번호가 특정 강한 몇 개에 고정되지 않고 5게임 전체에 고루 등장한다.
             int S = seedAll.size();
-            System.out.printf("※ 간격5회 필수번호 %d개는 제약 충돌로 게임당 %d개씩 회전 포함해 전 게임에 고루 배치합니다.\n",
+            System.out.printf("※ 필출 후보 %d개를 게임당 %d개씩 겹치지 않게 나눠 5게임에 배치합니다.\n",
                     S, forceCount);
             for (int g = 0; g < requiredGames; g++) {
-                // 순환창 부분집합: seedAll[g], seedAll[g+1], …(mod S) 중 forceCount개.
+                // 서로소 분할: 게임 g는 seedAll[g·fc … g·fc+fc-1](mod S) — 후보가 게임끼리 겹치지 않아
+                // 5게임 × fc개로 후보 전체(최대 10개)를 빠짐없이 덮는다.
                 List<Integer> seed = new ArrayList<>();
-                for (int k = 0; k < forceCount; k++) seed.add(seedAll.get((g + k) % S));
+                for (int k = 0; k < forceCount; k++) {
+                    int c = seedAll.get((g * forceCount + k) % S);
+                    if (!seed.contains(c)) seed.add(c);
+                }
+                // 다른 게임 몫의 후보는 이 게임의 자유 칸에서 제외 → 상위 후보가 여러 게임에 쏠리지 않고
+                // 자유 칸이 비후보 번호로 넓게 퍼져 5게임 전체의 번호 커버가 넓어진다.
+                double[] gw = weight.clone();
+                for (int c : seedAll) if (!seed.contains(c)) gw[c] = 0.0;
                 Map<List<Integer>, Double> pool = gatherCandidates(
-                        seed, weight, filter, latestConsecutive, cycleSet,
+                        seed, gw, filter, latestConsecutive, cycleSet,
                         rankedNumbers, rankDistribution, rnd, 800, 200000);
                 // 이 부분집합으로 유효 게임이 없으면 가장 약한 강제부터 한 개씩 줄여 재시도.
                 for (int fc = forceCount - 1; pool.isEmpty() && fc >= 0; fc--)
-                    pool = gatherCandidates(new ArrayList<>(seed.subList(0, fc)), weight, filter,
+                    pool = gatherCandidates(new ArrayList<>(seed.subList(0, fc)), gw, filter,
                             latestConsecutive, cycleSet, rankedNumbers, rankDistribution, rnd, 800, 200000);
                 if (pool.isEmpty()) continue;
                 final Map<List<Integer>, Double> fpool = pool;
@@ -724,6 +754,15 @@ public class LottoPatternAnalyzer {
     // 게임당 강제 포함(간격5회 필수)할 수 있는 최대 번호 수. 나머지 칸은 가중 추출에 맡겨
     // 게임 간 다양성을 확보한다. 필수번호 전체는 게임별 회전으로 고루 배치된다.
     private static final int MAX_FORCE_PER_GAME = 2;
+    // 필출 후보 개수 = 5게임 × 게임당 2개. 1개 이상 출현 이론 확률 80.1%.
+    private static final int COVER_SIZE = 10;
+
+    // 번호 k개 중 1개 이상이 당첨번호 6개에 포함될 확률 = 1 - C(45-k,6)/C(45,6).
+    static double coverProbability(int k) {
+        double miss = 1.0;
+        for (int i = 0; i < 6; i++) miss *= (double) (45 - k - i) / (45 - i);
+        return 1.0 - miss;
+    }
     // 실제로 채택된 다양성 단계(출력용). generateDistributionGames 호출마다 갱신된다.
     private static int[] appliedTier = null;
 
@@ -1963,7 +2002,7 @@ public class LottoPatternAnalyzer {
             TIER_TOP = configs[c][0]; TIER_MID = configs[c][1]; TIER_BOT = configs[c][2];
             double sumTot = 0, sumCover = 0; int gamesWithHit = 0, totGames = 0;
             for (int t = 0; t < trials; t++) {
-                List<List<Integer>> games = generateDistributionGames(ranked, sc, wfDist, filter, prev, 5, cyc, Collections.<Integer>emptySet());
+                List<List<Integer>> games = generateDistributionGames(ranked, sc, wfDist, filter, prev, 5, cyc, Collections.<Integer>emptyList());
                 Set<Integer> covered = new HashSet<>();
                 for (List<Integer> g : games) {
                     int m = 0;
