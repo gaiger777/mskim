@@ -7,6 +7,7 @@
 · 보너스(번호7)는 당첨번호가 아니므로 '전회 보너스' 조건 전략에서만 조건으로 사용한다.
 
 사용:  python3 pick3_backtest.py            (전 전략 백테스트 + 다음 회차 추천)
+      python3 pick3_backtest.py sets       (5개 후보군 종류별 비교 — candidate_sets)
 """
 import math
 import os
@@ -76,11 +77,12 @@ class State:
 
 
 NUMS = range(1, 46)
+PICK_K = 3   # 각 전략이 고르는 개수 (candidate_sets가 일시적으로 바꿈)
 
 
 def top3(score, s):
-    # 동점은 전체 빈도 → 번호 순으로 결정(결정적)
-    return sorted(NUMS, key=lambda n: (-score(n), -s.freq[n], n))[:3]
+    # 동점은 전체 빈도 → 번호 순으로 결정(결정적). 개수는 PICK_K.
+    return sorted(NUMS, key=lambda n: (-score(n), -s.freq[n], n))[:PICK_K]
 
 
 def strategies():
@@ -124,6 +126,43 @@ def strategies():
         return top3(lambda n: (1000 if n == b else 0) + rc[n], s)
     S["전회 보너스+강세"] = bonus_follow
     return S
+
+
+# 후보군 종류 — 서로 성격이 다른 대표 전략만 추림(이름: PPT 표기용)
+SET_KINDS = [
+    ("최근 강세", "최근10회 강세", "최근 10회에 많이 나온 번호"),
+    ("장기 미출현", "장기 미출현(갭 최대)", "가장 오래 안 나온 번호"),
+    ("주기 도래", "평균주기 근접", "평소 출현 간격만큼 쉬어 '나올 때'가 된 번호"),
+    ("다음회 동반", "다음회차 동반(전이)", "직전 회차 번호 뒤에 자주 나온 번호"),
+    ("궁합수", "궁합수(직전회 동반)", "직전 회차 번호와 같은 회차에 자주 나온 번호"),
+    ("이웃수", "이웃수(±1)", "직전 회차 번호의 ±1"),
+    ("누적 빈도", "전체 누적빈도 상위", "1회부터 가장 많이 나온 번호"),
+]
+
+
+def candidate_sets(k=5):
+    """후보군 종류별 다음 회차 k개 + 워크포워드 성적.
+    반환: (기준선, [(종류, 설명, [번호k], 전체적중, 전체회수, 최근100적중, 최근20적중)])"""
+    global PICK_K
+    old, PICK_K = PICK_K, k
+    try:
+        draws, bonus, _ = load()
+        S = strategies()
+        kinds = [(lab, S[key], desc) for lab, key, desc in SET_KINDS]
+        hits = {lab: [] for lab, _, _ in kinds}
+        st = State()
+        for i, (d, b) in enumerate(zip(draws, bonus)):
+            if i >= START - 1:
+                for lab, f, _ in kinds:
+                    hits[lab].append(1 if set(f(st)) & d else 0)
+            st.add(d, b)
+        out = []
+        for lab, f, desc in kinds:
+            v = hits[lab]
+            out.append((lab, desc, sorted(f(st)), sum(v), len(v), sum(v[-100:]), sum(v[-20:])))
+        return 1 - math.comb(45 - k, 6) / math.comb(45, 6), out
+    finally:
+        PICK_K = old
 
 
 def wilson_z(hit, n):
@@ -176,4 +215,11 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] == "sets":
+        base, rows = candidate_sets(5)
+        print(f"5개 후보군 종류별 (1개 이상 출현 · 무작위 기준 {base*100:.1f}%)")
+        for lab, desc, nums, h, n, h100, h20 in rows:
+            print(f"{lab:<8} {nums}  전체 {h}/{n} ({h/n*100:.1f}%)  최근100 {h100}%  최근20 {h20}/20")
+    else:
+        main()

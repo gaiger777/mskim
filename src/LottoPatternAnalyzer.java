@@ -286,7 +286,7 @@ public class LottoPatternAnalyzer {
         //  - 채택: 통과 조합 중 적합도(분포 정렬도) 상위 5개 (무작위 채택 제거)
         // 필출 후보 COVER_SIZE개: 간격5회 필수번호를 먼저, 나머지는 종합 순위 상위(제외수 veto 제외)로 채운다.
         //  백테스트 결과 어떤 3수 선택법도 무작위(35.6%)를 넘지 못했으므로, '하나는 나오게'의 실질 수단은
-        //  후보 개수를 늘리고 5게임이 후보 전체를 빠짐없이 나눠 담게 하는 것이다(10개 → 80.1%).
+        //  후보 개수를 늘리고 5게임이 후보 전체를 빠짐없이 나눠 담게 하는 것이다(5개 → 52.9%).
         List<Integer> coverList = new ArrayList<>();
         for (int n : gapMustSet)
             if (coverList.size() < COVER_SIZE && finalScores.getOrDefault(n, 0.0) > -1000) coverList.add(n);
@@ -302,7 +302,7 @@ public class LottoPatternAnalyzer {
                 generateDistributionGames(topNumbers, finalScores, rankDistribution, filter, latestDraw, 5, cycleSet, coverList);
 
         System.out.println("----------------------------------------------------------");
-        System.out.println("⚙️ [최종 5게임 — 필출 후보 분산 배치(게임당 2개) + 고확률 필터 + 세로열 2개↓ + 주기300 필수 + 적합도 상위]");
+        System.out.println("⚙️ [최종 5게임 — 필출 후보 분산 배치(게임당 1개) + 고확률 필터 + 세로열 2개↓ + 주기300 필수 + 적합도 상위]");
         System.out.println(filter.describe());
         {
             Set<Integer> inGames = new HashSet<>();
@@ -753,9 +753,9 @@ public class LottoPatternAnalyzer {
     };
     // 게임당 강제 포함(간격5회 필수)할 수 있는 최대 번호 수. 나머지 칸은 가중 추출에 맡겨
     // 게임 간 다양성을 확보한다. 필수번호 전체는 게임별 회전으로 고루 배치된다.
-    private static final int MAX_FORCE_PER_GAME = 2;
-    // 필출 후보 개수 = 5게임 × 게임당 2개. 1개 이상 출현 이론 확률 80.1%.
-    private static final int COVER_SIZE = 10;
+    private static final int MAX_FORCE_PER_GAME = 1;
+    // 필출 후보 개수 = 5게임 × 게임당 1개. 1개 이상 출현 이론 확률 52.9%.
+    private static final int COVER_SIZE = 5;
 
     // 번호 k개 중 1개 이상이 당첨번호 6개에 포함될 확률 = 1 - C(45-k,6)/C(45,6).
     static double coverProbability(int k) {

@@ -14,9 +14,11 @@ LottoPatternAnalyzer 콘솔 출력을 파싱해 분석리포트 PPT를 만든다
 
 외부 라이브러리 없이 stdlib(zipfile)만으로 OOXML(.pptx)을 직접 작성한다.
 
-사용:  python3 make_lotto_ppt.py
+사용:  python3 make_lotto_ppt.py          (기본: 요약 3장 — 필출 요약 + 5개 후보군 종류별 + 5게임 용지)
+      python3 make_lotto_ppt.py --full   (상세 통계 슬라이드 전체 포함)
 출력:  로또_분석리포트.pptx (프로젝트 루트)
 """
+import math
 import os
 import re
 import subprocess
@@ -27,6 +29,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 CP = os.path.join(ROOT, "out", "production", "mskim")
 CSV_PATH = os.path.join(ROOT, "src", "resources", "lotto.csv")
 GAP_REPEAT_WINDOW = 195
+MEASURE_WINDOW = 300     # 필출 후보 실측 커버율 산정 창(회)
+FULL = "--full" in sys.argv  # --full: 기존 상세 통계 슬라이드 전체(26장) 포함
 
 W, H = 12192000, 6858000  # 16:9 슬라이드 (EMU)
 
@@ -709,7 +713,7 @@ def slide_games(r):
     sh.append(textbox(fid, "sub", 400000, 820000, W - 800000, 360000,
                       run("로또 용지(7열×7행) · 빨강 = 선택 번호 · 세로열 최대 2개 · 아래 번호 중 ", 1200, "808080")
                       + run("주황 굵게", 1200, "E36C09", True)
-                      + run(" = 필출 후보(게임당 2개 분산)", 1200, "808080"))); fid += 1
+                      + run(" = 필출 후보(게임마다 겹치지 않게 분산)", 1200, "808080"))); fid += 1
     cover = set(r.get("cover") or [])
 
     margin = 400000
@@ -735,13 +739,134 @@ def slide_games(r):
                + f"  →  5게임에 {cr[1] if cr else '?'}개 포함 · 이 중 1개 이상 출현 이론 확률 {prob}")
         if cr and cr[3]:
             msg += f"  {cr[3]}"
-        note = ("※ 24개 선택법 백테스트 결과 어떤 3수도 무작위(35.6%)를 넘지 못함 → 후보를 10개로 늘려 확률 확보 "
-                "(10개 80.1% · 최근 300회 실측 83.3%). 확률이며 보장이 아님.")
+        k = len(r["cover"]); ms = (r.get("measured") or {}).get(k)
+        note = (f"※ 5게임을 모두 구매해야 후보 {k}개 전부가 포함됨 · 이론 {cover_prob(k)*100:.1f}%"
+                + (f" · 최근 {ms[1]}회 실측 {ms[0]}/{ms[1]} ({ms[0]/ms[1]*100:.1f}%)" if ms else "")
+                + " · 확률이며 보장이 아님")
         y0 = gy + gh + 950000
         sh.append(textbox(fid, "cover", margin, y0, W - 2 * margin, 380000,
                           run(msg, 1300, "E36C09", True))); fid += 1
         sh.append(textbox(fid, "covernote", margin, y0 + 380000, W - 2 * margin, 360000,
                           run(note, 1000, "808080"))); fid += 1
+    return wrap_slide(sh)
+
+
+def cover_prob(k):
+    """번호 k개 중 1개 이상이 당첨번호 6개에 포함될 확률."""
+    return 1 - math.comb(45 - k, 6) / math.comb(45, 6)
+
+
+def measured_cover(rows, win, ks):
+    """rankhits 결과로 'k위까지 중 1개 이상 적중한 회차 수' 실측 → {k: (적중회차, 전체회차)}."""
+    by = {rk: set(d) for rk, _, d in rows}
+    total = win[2] if win else 0
+    out = {}
+    for k in ks:
+        u = set().union(*[by.get(i, set()) for i in range(1, k + 1)])
+        out[k] = (len(u), total)
+    return out
+
+
+def slide_cover_summary(r):
+    """요약 1장: 필출 후보 + 게임 배치 + 개수별 확률(이론/실측) + 근거."""
+    sh, fid = [], 2
+    k = len(r["cover"])
+    sh.append(textbox(fid, "title", 400000, 200000, W - 800000, 650000,
+                      run(f"{r['next_no']}회차 필출 리포트", 2600, HDR, True))); fid += 1
+    sh.append(textbox(fid, "sub", 400000, 820000, W - 800000, 360000,
+                      run(f"기준 {r['base_no']}회 · 필출 후보 {k}개를 5게임에 겹치지 않게 나눠 담음", 1300, "808080"))); fid += 1
+
+    # 필출 후보 공(셀) 한 줄
+    sh.append(textbox(fid, "ct", 400000, 1300000, W - 800000, 360000,
+                      run(f"필출 후보 {k}개", 1600, "C00000", True)
+                      + run(f"   —  이 중 1개 이상 당첨번호에 나올 이론 확률 {cover_prob(k)*100:.1f}%", 1400, "E36C09", True))); fid += 1
+    cw = min(700000, (W - 800000) // max(k, 1))
+    bx = (W - cw * k) // 2
+    balls = [[{"t": f"{n:02d}", "fill": "E36C09", "font": "FFFFFF", "bold": True, "sz": 1800}
+              for n in sorted(r["cover"])]]
+    sh.append(gtable(fid, "balls", bx, 1720000, [cw] * k, balls, row_h=560000)); fid += 1
+
+    # 게임별 배치
+    cov = set(r["cover"])
+    y = 2500000
+    sh.append(textbox(fid, "gt", 400000, y, 5400000, 340000, run("게임별 배치 (주황 = 필출 후보)", 1400, "C00000", True))); fid += 1
+    grows = [hdr_cells(["게임", "번호 6개", "후보"], sz=1000)]
+    for label, nums in r["games"]:
+        runs = "".join(run(f"{n:02d}  ", 1200, "E36C09" if n in cov else "333333", n in cov) for n in nums)
+        grows.append([{"t": label, "sz": 1200, "bold": True},
+                      {"runs": runs},
+                      {"t": f"{sum(1 for n in nums if n in cov)}개", "sz": 1100}])
+    sh.append(gtable(fid, "gtbl", 400000, y + 380000, [800000, 3700000, 900000], grows, row_h=360000)); fid += 1
+
+    # 개수별 확률 비교
+    rx = 6500000
+    sh.append(textbox(fid, "pt", rx, y, 5300000, 340000, run("고르는 개수별 '1개 이상 출현' 확률", 1400, "C00000", True))); fid += 1
+    ms = r.get("measured") or {}
+    n_ms = next(iter(ms.values()))[1] if ms else 0
+    prows = [hdr_cells(["개수", "이론", f"실측(최근 {n_ms}회)" if n_ms else "실측"], sz=1000)]
+    for kk in sorted(set([3, 5, 10, 15, k])):
+        cur = kk == k
+        m = ms.get(kk)
+        prows.append([{"t": f"{kk}개" + (" ◀ 현재" if cur else ""), "sz": 1100, "bold": cur,
+                       "font": "E36C09" if cur else "333333"},
+                      {"t": f"{cover_prob(kk)*100:.1f}%", "sz": 1100, "bold": cur},
+                      {"t": f"{m[0]/m[1]*100:.1f}%" if m and m[1] else "-", "sz": 1100, "bold": cur}])
+    sh.append(gtable(fid, "ptbl", rx, y + 380000, [1900000, 1500000, 1900000], prows, row_h=360000)); fid += 1
+
+    note = ("근거: 3개 고르는 방법 24가지를 과거 데이터로 검증(앞 구간에서 고르고 뒤 구간에서 확인)한 결과, "
+            "어떤 방법도 무작위(35.6%)를 넘지 못함. 확률을 바꾸는 실제 수단은 후보 개수뿐(많을수록 ↑) — "
+            f"후보 {k}개를 5게임에 빠짐없이 나눠 담음. 로또는 독립 난수 — 확률이며 보장이 아님.")
+    sh.append(textbox(fid, "note", 400000, 5250000, W - 800000, 900000, run(note, 1050, "808080"))); fid += 1
+    return wrap_slide(sh)
+
+
+def slide_cover_kinds(r):
+    """5개 후보군 종류별 비교 1장: 현 시스템 + pick3_backtest.SET_KINDS 전략별 다음 회차 5개와 과거 성적."""
+    import pick3_backtest as pb
+    base, rows = pb.candidate_sets(5)
+    sh, fid = [], 2
+    sh.append(textbox(fid, "title", 400000, 200000, W - 800000, 650000,
+                      run(f"{r['next_no']}회차 5개 후보군 — 종류별", 2400, HDR, True))); fid += 1
+    sh.append(textbox(fid, "sub", 400000, 820000, W - 800000, 360000,
+                      run(f"각 후보군 5개 중 1개 이상이 당첨번호에 나온 비율 · 무작위 기준 {base*100:.1f}% · "
+                          f"과거 성적은 매 회차 그 전 데이터만으로 다시 골라 계산", 1200, "808080"))); fid += 1
+
+    all_sets = []
+    ms = (r.get("measured") or {}).get(5)
+    trows = [hdr_cells(["종류", "후보 5개", "고르는 방식", "301회~ 전체", "최근 100회", "최근 20회"], sz=1000)]
+    if r.get("cover"):
+        cv = sorted(r["cover"]); all_sets.append(cv)
+        trows.append([{"t": "종합 순위 ★", "sz": 1100, "bold": True, "font": "E36C09"},
+                      {"t": "  ".join(f"{n:02d}" for n in cv), "sz": 1200, "bold": True, "font": "E36C09"},
+                      {"t": "현 시스템(간격5회 우선 + 종합 순위) — 5게임에 반영됨", "sz": 900, "algn": "l"},
+                      {"t": "-", "sz": 1000},
+                      {"t": "-", "sz": 1000},
+                      {"t": f"최근 {ms[1]}회 {ms[0]/ms[1]*100:.1f}%" if ms else "-", "sz": 900}])
+    for lab, desc, nums, h, n, h100, h20 in rows:
+        all_sets.append(nums)
+        trows.append([{"t": lab, "sz": 1100, "bold": True},
+                      {"t": "  ".join(f"{x:02d}" for x in nums), "sz": 1200, "bold": True, "font": "1F3864"},
+                      {"t": desc, "sz": 900, "algn": "l"},
+                      {"t": f"{h/n*100:.1f}%", "sz": 1050},
+                      {"t": f"{h100}%", "sz": 1050},
+                      {"t": f"{h20}/20", "sz": 1050}])
+    cols = [1500000, 2300000, 3900000, 1300000, 1200000, 1200000]
+    sh.append(gtable(fid, "ktbl", (W - sum(cols)) // 2, 1350000, cols, trows, row_h=380000)); fid += 1
+
+    cnt = {}
+    for st in all_sets:
+        for x in st:
+            cnt[x] = cnt.get(x, 0) + 1
+    multi = sorted((x for x in cnt if cnt[x] >= 2), key=lambda x: (-cnt[x], x))
+    y = 1350000 + 380000 * len(trows) + 200000
+    if multi:
+        sh.append(textbox(fid, "multi", 400000, y, W - 800000, 380000,
+                          run("여러 후보군에 겹친 번호: ", 1300, "C00000", True)
+                          + run(",  ".join(f"{x:02d}(×{cnt[x]})" for x in multi), 1300, "1F3864", True))); fid += 1
+        y += 420000
+    note = (f"※ 어느 종류든 장기 성적은 무작위 기준 {base*100:.1f}% 부근 — 종류에 따른 실력 차이는 확인되지 않음. "
+            "최근 성적이 좋은 종류도 다음 구간에 그대로 이어진다는 근거는 없음. 겹친 번호도 확률이 더 높지 않음(참고용).")
+    sh.append(textbox(fid, "note", 400000, y, W - 800000, 600000, run(note, 1000, "808080"))); fid += 1
     return wrap_slide(sh)
 
 
@@ -1456,6 +1581,16 @@ def main():
     print(f"파싱: {r['next_no']}회 / z {len(r['z'])}행 / 분포 {len(r['dist'])}행 / "
           f"순위 {len(r['rank'])}행 / 게임 {len(r['games'])}")
 
+    # 필출 후보 실측: 현 시스템 순위로 최근 MEASURE_WINDOW회를 워크포워드 재계산해 k위까지 커버율 집계
+    hi = r["base_no"]
+    mwin, mrows = parse_rankhits(run_analyzer(["rankhits", str(hi - MEASURE_WINDOW + 1), str(hi)]))
+    r["measured"] = measured_cover(mrows, mwin, sorted(set([3, 5, 10, 15, len(r["cover"])])))
+    print("실측 커버: " + " · ".join(f"{k}개 {a}/{b}" for k, (a, b) in r["measured"].items()))
+
+    if not FULL:   # 기본: 요약 3장 (필출 요약 + 5개 후보군 종류별 + 5게임 용지)
+        write_pptx(r, [slide_cover_summary(r), slide_cover_kinds(r), slide_games(r)])
+        return
+
     # 순위별 재출현 통계 + 간격(차이수) 반복 분석
     hi = r["base_no"]; lo = hi - GAP_REPEAT_WINDOW + 1
     rh_out = run_analyzer(["rankhits", str(lo), str(hi)])
@@ -1532,6 +1667,10 @@ def main():
         slides += [slide_timing_curve(trows, base)]
         print(f"타이밍: {len(trows)}패턴 / 백테스트 ◎ {bt[1]}/{bt[0]} (기대 {bt[2]:.1f})")
 
+    write_pptx(r, slides)
+
+
+def write_pptx(r, slides):
     parts = {
         "[Content_Types].xml": content_types(len(slides)),
         "_rels/.rels": RELS_ROOT,
