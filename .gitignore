@@ -34,3 +34,6 @@ __pycache__/
 
 ### Office 임시 잠금 파일 ###
 ~$*
+
+### Dripper 핸드오프 ###
+.dripper/
