@@ -10,6 +10,7 @@ public class LottoPatternAnalyzer {
     static class LottoDraw {
         int drawNo;
         int[] nums;
+        int bonus; // 보너스(없으면 0). 당첨번호가 아니며 ShiftFormulaMiner의 계산 재료로만 쓴다.
 
         public LottoDraw(int drawNo, int n1, int n2, int n3, int n4, int n5, int n6) {
             this.drawNo = drawNo;
@@ -75,6 +76,16 @@ public class LottoPatternAnalyzer {
         // 진단 모드: 유전 프로그래밍 발굴 + 학습/검증 과적합 대비. (java ... LottoPatternAnalyzer gp)
         if (args.length > 0 && args[0].equals("gp")) {
             GPPatternMiner.run(drawHistory);
+            return;
+        }
+        // 진단 모드: ± 공식(쌍이 나온 회차 묶음에서 '번호 ±몇 = 다음 회차 번호') 탐색 + 성적. (java ... LottoPatternAnalyzer shift)
+        if (args.length > 0 && args[0].equals("shift")) {
+            ShiftFormulaMiner.print(ShiftFormulaMiner.mine(drawHistory));
+            return;
+        }
+        // 진단 모드: 동반 패턴(함께 나온 번호 → 다음 회차 번호) 탐색 + 성적. (java ... LottoPatternAnalyzer follow)
+        if (args.length > 0 && args[0].equals("follow")) {
+            FollowPatternMiner.print(FollowPatternMiner.mine(drawHistory));
             return;
         }
         // 진단 모드: 연승 선택 전략. (java ... LottoPatternAnalyzer streak [S])
@@ -286,12 +297,21 @@ public class LottoPatternAnalyzer {
         //  - 후보: 45개 전체를 '순위그룹 당첨확률'에 비례해 가중 추출 (상위 25개 하드컷 제거)
         //  - 필터: 과거 당첨 이력의 중심 밀집구간(고확률)에서 임계값 자동 산출
         //  - 채택: 통과 조합 중 적합도(분포 정렬도) 상위 5개 (무작위 채택 제거)
-        // 필출 후보 COVER_SIZE개: 간격5회 필수번호를 먼저, 나머지는 종합 순위 상위(제외수 veto 제외)로 채운다.
+        // 필출 후보 COVER_SIZE개: ± 공식 탐색기가 고른 번호. 채점한 성적과 같은 번호여야 하므로 제외수로 거르지 않는다.
+        //  (데이터가 모자라 탐색이 안 될 때만 간격5회 → 종합 순위 상위로 채운다.)
         //  백테스트 결과 어떤 3수 선택법도 무작위(35.6%)를 넘지 못했으므로, '하나는 나오게'의 실질 수단은
         //  후보 개수를 늘리고 5게임이 후보 전체를 빠짐없이 나눠 담게 하는 것이다(5개 → 52.9%).
         List<Integer> coverList = new ArrayList<>();
+        FollowPatternMiner.Result follow = FollowPatternMiner.mine(drawHistory);
+        if (follow != null) FollowPatternMiner.print(follow); // 참고용
+        ShiftFormulaMiner.Result shift = ShiftFormulaMiner.mine(drawHistory);
+        if (shift != null) {
+            ShiftFormulaMiner.print(shift);
+            coverList.addAll(shift.picks);
+        }
         for (int n : gapMustSet)
-            if (coverList.size() < COVER_SIZE && finalScores.getOrDefault(n, 0.0) > -1000) coverList.add(n);
+            if (coverList.size() < COVER_SIZE && !coverList.contains(n)
+                    && finalScores.getOrDefault(n, 0.0) > -1000) coverList.add(n);
         for (int n : topNumbers) {
             if (coverList.size() >= COVER_SIZE) break;
             if (!coverList.contains(n) && finalScores.getOrDefault(n, 0.0) > -1000) coverList.add(n);
@@ -504,6 +524,7 @@ public class LottoPatternAnalyzer {
                             Integer.parseInt(v[4].trim()), Integer.parseInt(v[5].trim()),
                             Integer.parseInt(v[6].trim())
                     ));
+                    if (v.length > 7) drawList.get(drawList.size() - 1).bonus = Integer.parseInt(v[7].trim());
                 } catch (NumberFormatException ignored) {}
             }
         } catch (IOException e) {

@@ -14,7 +14,7 @@ LottoPatternAnalyzer 콘솔 출력을 파싱해 분석리포트 PPT를 만든다
 
 외부 라이브러리 없이 stdlib(zipfile)만으로 OOXML(.pptx)을 직접 작성한다.
 
-사용:  python3 make_lotto_ppt.py          (기본: 요약 3장 — 필출 요약 + 5개 후보군 종류별 + 5게임 용지)
+사용:  python3 make_lotto_ppt.py          (기본: 요약 5장 — 필출 요약 + ± 공식 + 동반 패턴 + 5개 후보군 종류별 + 5게임 용지)
       python3 make_lotto_ppt.py --full   (상세 통계 슬라이드 전체 포함)
 출력:  로또_분석리포트.pptx (프로젝트 루트)
 """
@@ -234,12 +234,57 @@ def parse(out):
     r["distinct"] = int(m[1]) if m else None
     r["odds"] = {3: float(m[2]), 2: float(m[3]), 1: float(m[4])} if m else {}
 
+    r["follow"] = parse_follow(out)
+    r["shift"] = parse_shift(out)
+
     r["games"] = []  # (라벨, [번호6])
     for ln in out.splitlines():
         m = re.search(r"\[(.) 게임\]\s*([\d,\s]+?)\s*\(", ln)
         if m:
             r["games"].append((m[1], sorted(int(x) for x in m[2].split(","))))
     return r
+
+
+def parse_follow(out):
+    """동반 패턴 탐색 출력 → {pairs, methods, live, chosen, status, rules}. 없으면 None."""
+    fo = {"pairs": [], "methods": [], "live": None, "chosen": None, "status": None, "rules": []}
+    frac = lambda t: tuple(int(x) for x in t.split("/"))
+    for ln in out.splitlines():
+        p = [x.strip() for x in ln.split("|")]
+        if p[0] == "동반쌍":
+            fo["pairs"].append((p[1], int(p[2]), p[3]))
+        elif p[0] in ("동반방식", "동반운용"):
+            rec = {"name": p[1], "nums": [int(x) for x in p[2].split(",")], "top": frac(p[3]),
+                   "any": frac(p[4]), "r100": frac(p[5]), "r20": frac(p[6]), "z": float(p[7])}
+            if p[0] == "동반운용":
+                fo["live"] = rec
+            else:
+                fo["methods"].append(rec)
+        elif p[0] == "동반선택":
+            fo["chosen"], fo["status"] = p[1], p[2]
+        elif p[0] == "동반규칙":
+            fo["rules"].append((int(p[1]), p[2], int(p[3]), int(p[4])))
+    return fo if fo["chosen"] and fo["live"] and fo["rules"] else None
+
+
+def parse_shift(out):
+    """± 공식 탐색 출력 → {groups, picks, top, any, r100, r20, z, fit, real, rand, pairs, over90, best, best_text}. 없으면 None."""
+    s = {"groups": [], "picks": []}
+    pc = lambda t: float(re.search(r"([\d.]+)%", t)[1])
+    frac = lambda t: tuple(int(x) for x in t.split("/"))
+    for ln in out.splitlines():
+        p = [x.strip() for x in ln.split("|")]
+        if p[0] == "공식그룹":
+            s["groups"].append((p[1], int(p[2]), int(p[3]), p[4]))
+        elif p[0] == "공식후보":
+            s["picks"].append((int(p[1]), int(p[2]), p[3]))
+        elif p[0] == "공식성적":
+            s.update(top=frac(p[1]), any=frac(p[2]), r100=frac(p[3]), r20=frac(p[4]), z=float(p[5]))
+        elif p[0] == "공식묶음성적":
+            s.update(fit=pc(p[1]), real=pc(p[2]), rand=pc(p[3]))
+        elif p[0] == "공식단독":
+            s.update(pairs=int(p[1]), over90=int(p[2]), best=pc(p[3]), best_text=p[4])
+    return s if s["picks"] and "any" in s and "best" in s else None
 
 
 def load_draws():
@@ -752,9 +797,9 @@ def slide_games(r):
                + f"  →  5게임에 {cr[1] if cr else '?'}개 포함 · 이 중 1개 이상 출현 이론 확률 {prob}")
         if cr and cr[3]:
             msg += f"  {cr[3]}"
-        k = len(r["cover"]); ms = (r.get("measured") or {}).get(k)
+        k = len(r["cover"]); ms = r["shift"]["any"] if r.get("shift") else None
         note = (f"※ 5게임을 모두 구매해야 후보 {k}개 전부가 포함됨 · 이론 {cover_prob(k)*100:.1f}%"
-                + (f" · 최근 {ms[1]}회 실측 {ms[0]}/{ms[1]} ({ms[0]/ms[1]*100:.1f}%)" if ms else "")
+                + (f" · 과거 {ms[1]}회 실측 {ms[0]}/{ms[1]} ({ms[0]/ms[1]*100:.1f}%)" if ms else "")
                 + " · 확률이며 보장이 아님")
         y0 = gy + gh + 950000
         sh.append(textbox(fid, "cover", margin, y0, W - 2 * margin, 380000,
@@ -896,6 +941,97 @@ def slide_cover_summary(r):
     return wrap_slide(sh)
 
 
+def slide_shift(r):
+    """± 공식 1장: 15쌍 그룹별 공식 묶음 + 후보 5개 + 다음 회차 실제 성적."""
+    s = r["shift"]; sh, fid = [], 2
+    sh.append(textbox(fid, "title", 400000, 160000, W - 800000, 560000,
+                      run(f"{r['next_no']}회차 ± 공식 — 15쌍 그룹별 '번호 ±몇 = 다음 당첨번호'", 2200, HDR, True))); fid += 1
+    sh.append(textbox(fid, "sub", 400000, 700000, W - 800000, 340000,
+                      run(f"쌍이 함께 나온 모든 회차에서, 그 회차와 앞 2개 회차 번호(보너스 포함)에 ±0~10을 해 90% 이상 맞을 때까지 공식을 묶음", 1150, "808080"))); fid += 1
+
+    y = 1080000
+    rows = [hdr_cells(["그룹", "횟수", "묶음 적중", "공식 = 이번 번호 (공식 하나가 맞은 횟수)"], sz=950)]
+    for pair, c, h, text in s["groups"]:
+        rows.append([{"t": pair, "sz": 1000, "bold": True}, {"t": f"{c}회", "sz": 950},
+                     {"t": f"{h}회 ({h / c * 100:.0f}%)" if c else "-", "sz": 950, "bold": True},
+                     {"t": text, "sz": 800, "algn": "l"}])
+    sh.append(gtable(fid, "groups", 400000, y, [700000, 600000, 1100000, 5300000], rows, row_h=315000)); fid += 1
+
+    rx, rw = 8350000, 3450000
+    sh.append(textbox(fid, "pt", rx, y - 40000, rw, 340000, run("여러 그룹이 가리킨 번호 5개", 1300, "C00000", True))); fid += 1
+    rows = [hdr_cells(["번호", "가리킨 그룹"], sz=950)]
+    for n, c, gs in s["picks"]:
+        rows.append([{"t": f"{n:02d}", "sz": 1300, "bold": True, "fill": "E36C09", "font": "FFFFFF"},
+                     {"t": f"{c}개: {gs}", "sz": 850}])
+    sh.append(gtable(fid, "picks", rx, y + 300000, [650000, 2800000], rows, row_h=320000)); fid += 1
+
+    y2 = 3450000
+    sh.append(textbox(fid, "vt", rx, y2, rw, 340000, run("과거 회차로 검증한 결과", 1300, "C00000", True))); fid += 1
+    pct = lambda t: f"{t[0] / t[1] * 100:.1f}%"
+    rows = [hdr_cells(["항목", "공식", "무작위"], sz=950),
+            [{"t": "공식 묶음: 찾을 때", "sz": 950}, {"t": f"{s['fit']:.1f}%", "sz": 1050, "bold": True}, {"t": "-", "sz": 1000}],
+            [{"t": "공식 묶음: 다음 회차", "sz": 950}, {"t": f"{s['real']:.1f}%", "sz": 1050, "bold": True, "font": "C00000"},
+             {"t": f"{s['rand']:.1f}%", "sz": 1000}],
+            [{"t": "후보 5개 중 1개↑", "sz": 950}, {"t": pct(s["any"]), "sz": 1050, "bold": True}, {"t": f"{cover_prob(5) * 100:.1f}%", "sz": 1000}],
+            [{"t": "1순위 번호 1개", "sz": 950}, {"t": pct(s["top"]), "sz": 1050, "bold": True}, {"t": f"{6 / 45 * 100:.1f}%", "sz": 1000}]]
+    sh.append(gtable(fid, "check", rx, y2 + 340000, [1650000, 900000, 900000], rows, row_h=320000)); fid += 1
+
+    note = (f"※ 공식 1개만으로 90%를 넘은 쌍은 {s['pairs']}개 중 {s['over90']}개 (최고 {s['best']:.0f}%: {s['best_text']}). "
+            f"묶음은 지난 결과에 맞춰 골라 {s['fit']:.0f}%가 되지만, 그 전 자료로만 찾아 다음 회차에 대 보면 {s['real']:.1f}%로 "
+            f"아무 번호나 같은 개수 고른 것({s['rand']:.1f}%)과 "
+            + ("구별되지 않음. 참고용." if s["z"] < 2.33 else "비교해 후보 5개 성적이 높았음. 다음 회차를 보장하지는 않음."))
+    sh.append(textbox(fid, "note", 400000, 6190000, W - 800000, 560000, run(note, 1000, "808080"))); fid += 1
+    return wrap_slide(sh)
+
+
+def slide_follow(r):
+    """동반 패턴 1장: 직전 회차 15쌍의 다음 회차 번호 + 이번에 고른 5개의 근거 + 방식별 성적."""
+    fo = r["follow"]; sh, fid = [], 2
+    sh.append(textbox(fid, "title", 400000, 160000, W - 800000, 560000,
+                      run(f"{r['next_no']}회차 동반 패턴(참고) — 함께 나온 번호 다음에 나온 번호", 2200, HDR, True))); fid += 1
+    sh.append(textbox(fid, "sub", 400000, 700000, W - 800000, 340000,
+                      run(f"1~{r['base_no']}회를 전부 세어 매 회차 새로 갱신 · 비교용이며 5게임에는 반영하지 않음", 1200, "808080"))); fid += 1
+
+    y = 1080000
+    sh.append(textbox(fid, "lt", 400000, y, 5300000, 340000,
+                      run(f"{r['base_no']}회 번호 2개씩 15쌍", 1300, "C00000", True))); fid += 1
+    rows = [hdr_cells(["함께 나온 쌍", "횟수", "다음 회차에 많이 나온 번호"], sz=950)]
+    for pair, c, top in fo["pairs"]:
+        rows.append([{"t": pair, "sz": 1050, "bold": True}, {"t": f"{c}회", "sz": 1000}, {"t": top, "sz": 1000}])
+    sh.append(gtable(fid, "pairs", 400000, y + 360000, [1300000, 800000, 3100000], rows, row_h=285000)); fid += 1
+
+    rx = 5900000
+    sh.append(textbox(fid, "rt", rx, y, 5900000, 340000,
+                      run(f"이 방식의 5개 — {fo['chosen']}", 1300, "C00000", True)
+                      + run(f"  ({fo['status']})", 1200, "808080", True))); fid += 1
+    rows = [hdr_cells(["번호", "근거 (이 조합이 나온 뒤)", "다음 회차에 나옴", "우연 기대"], sz=950)]
+    for n, text, c, h in fo["rules"]:
+        rows.append([{"t": f"{n:02d}", "sz": 1300, "bold": True, "fill": "E36C09", "font": "FFFFFF"},
+                     {"t": text, "sz": 1050}, {"t": f"{c}번 중 {h}번", "sz": 1050, "bold": True},
+                     {"t": f"{c * 6 / 45:.1f}번", "sz": 1000}])
+    sh.append(gtable(fid, "rules", rx, y + 360000, [700000, 2600000, 1500000, 1000000], rows, row_h=310000)); fid += 1
+
+    y2 = 3500000
+    sh.append(textbox(fid, "mt", rx, y2, 5900000, 340000,
+                      run("방식별 실제 성적 (그 회차 전 데이터만으로 예측)", 1300, "C00000", True))); fid += 1
+    rows = [hdr_cells(["방식", "1순위 번호 적중", "5개 중 1개↑", "최근 100회"], sz=950)]
+    pct = lambda t: f"{t[0] / t[1] * 100:.1f}%" if t[1] else "-"
+    for m in fo["methods"] + [dict(fo["live"], name="실제 운용(매번 1위 방식)")]:
+        on = m["name"] == fo["chosen"]
+        rows.append([{"t": m["name"] + (" ★" if on else ""), "sz": 1000, "bold": True, "font": "E36C09" if on else "333333"},
+                     {"t": pct(m["top"]), "sz": 1000}, {"t": pct(m["any"]), "sz": 1000}, {"t": pct(m["r100"]), "sz": 1000}])
+    rows.append([{"t": "무작위 기준", "sz": 1000, "bold": True, "fill": "EFEFEF"}, {"t": f"{6/45*100:.1f}%", "sz": 1000, "fill": "EFEFEF"},
+                 {"t": f"{cover_prob(5)*100:.1f}%", "sz": 1000, "fill": "EFEFEF"}, {"t": f"{cover_prob(5)*100:.1f}%", "sz": 1000, "fill": "EFEFEF"}])
+    sh.append(gtable(fid, "methods", rx, y2 + 360000, [2300000, 1300000, 1200000, 1000000], rows, row_h=270000)); fid += 1
+
+    tail = ("성적이 무작위 기준과 구별되지 않아 참고용이며, 이 번호가 더 잘 나온다는 뜻은 아님."
+            if fo["status"] != "검증 통과" else "과거 성적은 기준을 넘었지만 다음 회차를 보장하지 않음.")
+    sh.append(textbox(fid, "note", 400000, 6180000, W - 800000, 560000,
+                      run("※ 조합 수백 개를 한꺼번에 뒤지면 '20번 중 9번' 같은 규칙은 우연만으로도 여러 개 나옴. " + tail,
+                          1000, "808080"))); fid += 1
+    return wrap_slide(sh)
+
+
 def slide_cover_kinds(r):
     """5개 후보군 종류별 비교 1장: 현 시스템 + pick3_backtest.SET_KINDS 전략별 다음 회차 5개와 과거 성적."""
     import pick3_backtest as pb
@@ -910,11 +1046,20 @@ def slide_cover_kinds(r):
     all_sets = []
     ms = (r.get("measured") or {}).get(5)
     trows = [hdr_cells(["종류", "후보 5개", "고르는 방식", "301회~ 전체", "최근 100회", "최근 20회"], sz=1000)]
-    if r.get("cover"):
+    lv = r.get("shift")
+    if lv:
         cv = sorted(r["cover"]); all_sets.append(cv)
-        trows.append([{"t": "종합 순위 ★", "sz": 1100, "bold": True, "font": "E36C09"},
+        trows.append([{"t": "± 공식 ★", "sz": 1100, "bold": True, "font": "E36C09"},
                       {"t": "  ".join(f"{n:02d}" for n in cv), "sz": 1200, "bold": True, "font": "E36C09"},
-                      {"t": "현 시스템(간격5회 우선 + 종합 순위) — 5게임에 반영됨", "sz": 900, "algn": "l"},
+                      {"t": "쌍이 나온 회차들의 '번호 ±몇' 공식 — 5게임에 반영됨", "sz": 900, "algn": "l"},
+                      {"t": f"{lv['any'][0]/lv['any'][1]*100:.1f}%", "sz": 1050},
+                      {"t": f"{lv['r100'][0]}%", "sz": 1050},
+                      {"t": f"{lv['r20'][0]}/20", "sz": 1050}])
+    if r.get("rank"):
+        cv = sorted(n for rk, n, _, _ in r["rank"] if rk <= 5); all_sets.append(cv)
+        trows.append([{"t": "종합 순위", "sz": 1100, "bold": True},
+                      {"t": "  ".join(f"{n:02d}" for n in cv), "sz": 1200, "bold": True, "font": "1F3864"},
+                      {"t": "패턴 분석기 점수 합계 상위 5개", "sz": 900, "algn": "l"},
                       {"t": "-", "sz": 1000},
                       {"t": "-", "sz": 1000},
                       {"t": f"최근 {ms[1]}회 {ms[0]/ms[1]*100:.1f}%" if ms else "-", "sz": 900}])
@@ -1665,8 +1810,10 @@ def main():
     r["measured"] = measured_cover(mrows, mwin, sorted(set([3, 5, 10, 15, len(r["cover"])])))
     print("실측 커버: " + " · ".join(f"{k}개 {a}/{b}" for k, (a, b) in r["measured"].items()))
 
-    if not FULL:   # 기본: 요약 3장 (필출 요약 + 5개 후보군 종류별 + 5게임 용지)
-        write_pptx(r, [slide_cover_summary(r), slide_cover_kinds(r), slide_games(r)])
+    if not FULL:   # 기본: 요약 5장 (필출 요약 + ± 공식 + 동반 패턴 + 5개 후보군 종류별 + 5게임 용지)
+        write_pptx(r, [slide_cover_summary(r)] + ([slide_shift(r)] if r.get("shift") else [])
+                   + ([slide_follow(r)] if r.get("follow") else [])
+                   + [slide_cover_kinds(r), slide_games(r)])
         return
 
     # 순위별 재출현 통계 + 간격(차이수) 반복 분석
@@ -1690,7 +1837,8 @@ def main():
     print("간격컷스윕: " + " ".join(f"N{x['cut']}={x['hit']}/{x['total']}" for x in gc_rows))
 
     rank2num = {int(t[0]): t[1] for t in r["rank"]}
-    slides = [slide_summary(r)]
+    slides = [slide_summary(r)] + ([slide_shift(r)] if r.get("shift") else [])
+    slides += [slide_follow(r)] if r.get("follow") else []
     slides += slides_ranking(r)
     slides += [slide_games(r)]
     slides += slides_rankhits(rhwin, rhrows, rank2num, r["next_no"],
