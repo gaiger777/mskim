@@ -268,7 +268,7 @@ def parse_follow(out):
 
 
 def parse_shift(out):
-    """± 공식 탐색 출력 → {groups, picks, top, any, r100, r20, z, fit, real, rand, pairs, over90, best, best_text}. 없으면 None."""
+    """± 공식 탐색 출력 → {groups, picks, top, any, r100, r20, z, fit, real, rand, pairs, over90, best, best_text, one(공식 1개 방식)}. 없으면 None."""
     s = {"groups": [], "picks": []}
     pc = lambda t: float(re.search(r"([\d.]+)%", t)[1])
     frac = lambda t: tuple(int(x) for x in t.split("/"))
@@ -282,9 +282,13 @@ def parse_shift(out):
             s.update(top=frac(p[1]), any=frac(p[2]), r100=frac(p[3]), r20=frac(p[4]), z=float(p[5]))
         elif p[0] == "공식묶음성적":
             s.update(fit=pc(p[1]), real=pc(p[2]), rand=pc(p[3]))
+        elif p[0] == "공식한개":
+            since, new = p[5].split("회부터")
+            s["one"] = {"nums": [int(x) for x in p[1].split(",")], "any": frac(p[2]), "r100": frac(p[3]), "r20": frac(p[4]),
+                        "since": int(since), "new": frac(new), "new_cur": frac(p[6].split()[-1])}
         elif p[0] == "공식단독":
             s.update(pairs=int(p[1]), over90=int(p[2]), best=pc(p[3]), best_text=p[4])
-    return s if s["picks"] and "any" in s and "best" in s else None
+    return s if s["picks"] and "any" in s and "best" in s and "one" in s else None
 
 
 def load_draws():
@@ -943,19 +947,20 @@ def slide_cover_summary(r):
 
 def slide_shift(r):
     """± 공식 1장: 15쌍 그룹별 공식 묶음 + 후보 5개 + 다음 회차 실제 성적."""
-    s = r["shift"]; sh, fid = [], 2
+    s = r["shift"]; one = s["one"]; sh, fid = [], 2
     sh.append(textbox(fid, "title", 400000, 160000, W - 800000, 560000,
                       run(f"{r['next_no']}회차 ± 공식 — 15쌍 그룹별 '번호 ±몇 = 다음 당첨번호'", 2200, HDR, True))); fid += 1
     sh.append(textbox(fid, "sub", 400000, 700000, W - 800000, 340000,
                       run(f"쌍이 함께 나온 모든 회차에서, 그 회차와 앞 2개 회차 번호(보너스 포함)에 ±0~10을 해 90% 이상 맞을 때까지 공식을 묶음", 1150, "808080"))); fid += 1
 
     y = 1080000
-    rows = [hdr_cells(["그룹", "횟수", "묶음 적중", "공식 = 이번 번호 (공식 하나가 맞은 횟수)"], sz=950)]
+    rows = [hdr_cells(["그룹", "나온 횟수", "공식 중 1개라도 맞은 횟수", "공식 = 이번 번호 (그 공식 하나가 맞은 횟수와 적중률)"], sz=950)]
     for pair, c, h, text in s["groups"]:
+        text = re.sub(r"\((\d+)\)", lambda m: f"({m[1]}회 {int(m[1]) / c * 100:.0f}%)", text)
         rows.append([{"t": pair, "sz": 1000, "bold": True}, {"t": f"{c}회", "sz": 950},
                      {"t": f"{h}회 ({h / c * 100:.0f}%)" if c else "-", "sz": 950, "bold": True},
                      {"t": text, "sz": 800, "algn": "l"}])
-    sh.append(gtable(fid, "groups", 400000, y, [700000, 600000, 1100000, 5300000], rows, row_h=315000)); fid += 1
+    sh.append(gtable(fid, "groups", 400000, y, [600000, 640000, 1000000, 5300000], rows, row_h=310000)); fid += 1
 
     rx, rw = 8350000, 3450000
     sh.append(textbox(fid, "pt", rx, y - 40000, rw, 340000, run("여러 그룹이 가리킨 번호 5개", 1300, "C00000", True))); fid += 1
@@ -969,11 +974,15 @@ def slide_shift(r):
     sh.append(textbox(fid, "vt", rx, y2, rw, 340000, run("과거 회차로 검증한 결과", 1300, "C00000", True))); fid += 1
     pct = lambda t: f"{t[0] / t[1] * 100:.1f}%"
     rows = [hdr_cells(["항목", "공식", "무작위"], sz=950),
-            [{"t": "공식 묶음: 찾을 때", "sz": 950}, {"t": f"{s['fit']:.1f}%", "sz": 1050, "bold": True}, {"t": "-", "sz": 1000}],
-            [{"t": "공식 묶음: 다음 회차", "sz": 950}, {"t": f"{s['real']:.1f}%", "sz": 1050, "bold": True, "font": "C00000"},
+            [{"t": "1개라도 맞음: 찾을 때", "sz": 950}, {"t": f"{s['fit']:.1f}%", "sz": 1050, "bold": True}, {"t": "-", "sz": 1000}],
+            [{"t": "1개라도 맞음: 다음 회차", "sz": 950}, {"t": f"{s['real']:.1f}%", "sz": 1050, "bold": True, "font": "C00000"},
              {"t": f"{s['rand']:.1f}%", "sz": 1000}],
             [{"t": "후보 5개 중 1개↑", "sz": 950}, {"t": pct(s["any"]), "sz": 1050, "bold": True}, {"t": f"{cover_prob(5) * 100:.1f}%", "sz": 1000}],
-            [{"t": "1순위 번호 1개", "sz": 950}, {"t": pct(s["top"]), "sz": 1050, "bold": True}, {"t": f"{6 / 45 * 100:.1f}%", "sz": 1000}]]
+            [{"t": "1순위 번호 1개", "sz": 950}, {"t": pct(s["top"]), "sz": 1050, "bold": True}, {"t": f"{6 / 45 * 100:.1f}%", "sz": 1000}],
+            [{"t": "비교용: 공식 1개 방식", "sz": 950}, {"t": pct(one["any"]), "sz": 1050, "bold": True}, {"t": f"{cover_prob(5) * 100:.1f}%", "sz": 1000}],
+            [{"t": f"비교용: {one['since']}회부터", "sz": 950},
+             {"t": f"{one['new'][0]}/{one['new'][1]}회" if one["new"][1] else "기록 전", "sz": 1000, "bold": True},
+             {"t": f"{cover_prob(5) * 100:.1f}%", "sz": 1000}]]
     sh.append(gtable(fid, "check", rx, y2 + 340000, [1650000, 900000, 900000], rows, row_h=320000)); fid += 1
 
     note = (f"※ 공식 1개만으로 90%를 넘은 쌍은 {s['pairs']}개 중 {s['over90']}개 (최고 {s['best']:.0f}%: {s['best_text']}). "
@@ -1055,6 +1064,15 @@ def slide_cover_kinds(r):
                       {"t": f"{lv['any'][0]/lv['any'][1]*100:.1f}%", "sz": 1050},
                       {"t": f"{lv['r100'][0]}%", "sz": 1050},
                       {"t": f"{lv['r20'][0]}/20", "sz": 1050}])
+        one = lv["one"]   # 비교용. ± 공식과 같은 공식에서 나와 '겹친 번호' 집계에는 넣지 않는다.
+        trows.append([{"t": "공식 1개 (비교용)", "sz": 1000, "bold": True},
+                      {"t": "  ".join(f"{n:02d}" for n in one["nums"]), "sz": 1200, "bold": True, "font": "1F3864"},
+                      {"t": f"그룹마다 공식 1개만 사용 — {one['since']}회부터 "
+                            + (f"{one['new'][1]}회 중 {one['new'][0]}회 (± 공식 {one['new_cur'][0]}회)" if one["new"][1] else "성적 기록 시작"),
+                       "sz": 900, "algn": "l"},
+                      {"t": f"{one['any'][0]/one['any'][1]*100:.1f}%", "sz": 1050},
+                      {"t": f"{one['r100'][0]}%", "sz": 1050},
+                      {"t": f"{one['r20'][0]}/20", "sz": 1050}])
     if r.get("rank"):
         cv = sorted(n for rk, n, _, _ in r["rank"] if rk <= 5); all_sets.append(cv)
         trows.append([{"t": "종합 순위", "sz": 1100, "bold": True},
@@ -1086,7 +1104,8 @@ def slide_cover_kinds(r):
                           + run(",  ".join(f"{x:02d}(×{cnt[x]})" for x in multi), 1300, "1F3864", True))); fid += 1
         y += 420000
     note = (f"※ 어느 종류든 장기 성적은 무작위 기준 {base*100:.1f}% 부근 — 종류에 따른 실력 차이는 확인되지 않음. "
-            "최근 성적이 좋은 종류도 다음 구간에 그대로 이어진다는 근거는 없음. 겹친 번호도 확률이 더 높지 않음(참고용).")
+            "최근 성적이 좋은 종류도 다음 구간에 그대로 이어진다는 근거는 없음. 겹친 번호도 확률이 더 높지 않음(참고용). "
+            "'공식 1개'의 과거 성적은 여섯 가지 방식을 비교해 가장 좋은 것을 고른 값이라 우연일 수 있어, 앞으로의 성적을 따로 기록함.")
     sh.append(textbox(fid, "note", 400000, y, W - 800000, 600000, run(note, 1000, "808080"))); fid += 1
     return wrap_slide(sh)
 

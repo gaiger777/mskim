@@ -11,6 +11,9 @@ import java.util.stream.IntStream;
  *  · 공식 묶음: 그룹 자료의 TARGET(90%) 이상에서 '묶음 중 1개 이상'이 맞을 때까지 공식을 하나씩 더한다.
  *  · 후보 5개: 15개 그룹의 공식 묶음을 이번 회차에 적용해 가장 여러 그룹이 가리킨 번호.
  *
+ *  · 공식 1개 방식(비교용): 그룹마다 가장 많이 맞은 공식 1개만 써서 고른 5개. 5게임에는 반영하지 않고 성적만 기록한다.
+ *            과거 성적은 여섯 가지 방식 중 가장 좋은 것을 고른 값이라, SINGLE_FROM회부터의 성적을 따로 센다.
+ *
  * 성적은 회차 t를 예측할 때 t-1회까지의 자료로만 공식을 다시 찾아서 START회부터 채점한다.
  *
  * 실행:  java -cp out/production/mskim LottoPatternAnalyzer shift
@@ -23,6 +26,7 @@ public class ShiftFormulaMiner {
     static final int MAX_BUNDLE = 10;    // 묶음 크기 상한
     static final int MIN_SEEN = 8;       // 이보다 적게 나온 쌍은 공식을 찾지 않음
     static final int PICKS = 5, START = 301;
+    static final int SINGLE_FROM = 1256; // 공식 1개 방식을 비교 대상으로 정한 뒤의 첫 회차(바꾸지 말 것)
     static final double P = 6.0 / 45.0;
 
     record Formula(int id, int number, int hit) {
@@ -114,11 +118,18 @@ public class ShiftFormulaMiner {
                 .sorted(Comparator.<Integer>comparingDouble(n -> -v[n]).thenComparingInt(n -> n)).limit(PICKS).toList();
     }
 
+    // 공식 1개 방식: 묶음의 첫 공식(단독 적중이 가장 많은 공식)만 남겨 같은 방법으로 고른다
+    private static List<Integer> voteSingle(List<Group> gs) {
+        return vote(gs.stream().map(g -> new Group(g.a(), g.b(), g.seen(), g.covered(),
+                g.bundle().subList(0, Math.min(1, g.bundle().size())))).toList());
+    }
+
     static final class Result {
+        int sAny, s100, s20, newN, newAny, newSingle;  // 공식 1개 방식 성적 + SINGLE_FROM회부터 두 방식의 성적
         int base, n, any, top, hits, r100, r20;        // 후보 5개 성적
         int gN, gHit; double gExpect, gVar, gFit;      // 공식 묶음 성적: 채점 수, 적중, 무작위 기대, 분산, 찾을 때 적중률 합
         int pairs, single90; double bestSingle; String bestText;
-        List<Group> groups; List<Integer> picks;
+        List<Group> groups; List<Integer> picks, single;
         double z() { return (hits - n * PICKS * P) / Math.sqrt(n * PICKS * P * (1 - P) * (45 - PICKS) / 44.0); }
         double gz() { return (gHit - gExpect) / Math.sqrt(gVar); }
     }
@@ -142,6 +153,9 @@ public class ShiftFormulaMiner {
                 int hit = (int) p.stream().filter(n -> (w >> n & 1) == 1).count();
                 r.n++; r.hits += hit;
                 if ((w >> p.get(0) & 1) == 1) r.top++;
+                boolean one = voteSingle(gs).stream().anyMatch(n -> (w >> n & 1) == 1);
+                if (one) { r.sAny++; if (s + 1 > last - 100) r.s100++; if (s + 1 > last - 20) r.s20++; }
+                if (h.get(s + 1).drawNo >= SINGLE_FROM) { r.newN++; if (hit > 0) r.newAny++; if (one) r.newSingle++; }
                 if (hit > 0) { r.any++; if (s + 1 > last - 100) r.r100++; if (s + 1 > last - 20) r.r20++; }
             }
             f.learn(s);
@@ -149,6 +163,7 @@ public class ShiftFormulaMiner {
         r.base = h.get(last).drawNo;
         r.groups = f.groups(last);
         r.picks = vote(r.groups);
+        r.single = voteSingle(r.groups);
         for (Map.Entry<Integer, List<Integer>> e : f.at.entrySet()) { // 1회부터 나온 모든 쌍에서 공식 1개의 최고 적중률
             List<Integer> occ = e.getValue();
             if (occ.size() < MIN_SEEN || occ.size() > 64) continue;
@@ -174,7 +189,7 @@ public class ShiftFormulaMiner {
         System.out.println("==========================================================");
         System.out.printf("   ± 공식 탐색 (1~%d회 전체, 직전 3개 회차+보너스) → %d회차 적용\n", r.base, r.base + 1);
         System.out.println("==========================================================");
-        System.out.println("구분 | 그룹 | 나온 횟수 | 묶음 적중 | 공식=이번 번호(단독 적중)");
+        System.out.println("구분 | 그룹 | 나온 횟수 | 공식 중 1개라도 맞은 횟수 | 공식=이번 번호(단독 적중)");
         for (Group g : r.groups)
             System.out.printf("공식그룹 | %d·%d | %d | %d | %s\n", g.a(), g.b(), g.seen(), g.covered(),
                     g.bundle().isEmpty() ? "-" : g.bundle().stream()
@@ -187,6 +202,10 @@ public class ShiftFormulaMiner {
         System.out.printf("공식묶음성적 | 찾을 때 %.1f%% | 다음 회차 실제 %.1f%% | 무작위 %.1f%% | %d | %+.2f\n",
                 100 * r.gFit / r.gN, 100.0 * r.gHit / r.gN, 100 * r.gExpect / r.gN, r.gN, r.gz());
         System.out.printf("공식단독 | %d | %d | %.1f%% | %s\n", r.pairs, r.single90, r.bestSingle * 100, r.bestText);
+        System.out.printf("공식한개 | %s | %d/%d | %d/100 | %d/20 | %d회부터 %d/%d | 현재 방식 %d/%d\n",
+                r.single.stream().sorted().map(String::valueOf).collect(Collectors.joining(", ")),
+                r.sAny, r.n, r.s100, r.s20, SINGLE_FROM, r.newSingle, r.newN, r.newAny, r.newN);
+        System.out.println("※ 공식한개 = 그룹마다 공식 1개만 쓴 비교용 5개 | 5개 중 1개↑ | 최근 100회 | 최근 20회 | 비교를 시작한 뒤의 성적. 5게임에는 반영하지 않음.");
         System.out.println("※ 공식성적 = 1순위 번호 | 5개 중 1개↑ | 최근 100회 | 최근 20회 | z. 매 회차 그 전 자료로만 공식을 다시 찾아 채점.");
         System.out.println("==========================================================");
     }
