@@ -139,11 +139,13 @@ public class LottoPatternAnalyzer {
         }
 
         // 진단 모드: 순위별(1~45위) 추천 번호가 당첨으로 재출현한 횟수·회차 + 재출현 간격(차이수) 반복 분석.
-        //   (java ... LottoPatternAnalyzer rankhits [lo] [hi])  기본 최근 GAP_REPEAT_WINDOW회
+        //   (java ... LottoPatternAnalyzer rankhits [lo] [hi] [hitsonly])  기본 최근 GAP_REPEAT_WINDOW회
+        //   hitsonly: 순위별 적중표까지만 출력(다음 회차 예측·간격 분석 생략)
         if (args.length > 0 && args[0].equals("rankhits")) {
             int hi = args.length > 2 ? Integer.parseInt(args[2]) : drawHistory.get(drawHistory.size() - 1).drawNo;
             int lo = args.length > 1 ? Integer.parseInt(args[1]) : hi - GAP_REPEAT_WINDOW + 1;
-            runRankHits(drawHistory, lo, hi);
+            boolean hitsOnly = args.length > 3 && args[3].equals("hitsonly");
+            runRankHits(drawHistory, lo, hi, hitsOnly);
             return;
         }
 
@@ -299,10 +301,15 @@ public class LottoPatternAnalyzer {
 
         GameFilter filter = GameFilter.fromHistory(drawHistory);
         List<List<Integer>> finalGames =
-                generateDistributionGames(topNumbers, finalScores, rankDistribution, filter, latestDraw, 5, cycleSet, coverList);
+                generateSpreadGames(topNumbers, finalScores, filter, latestDraw, coverList);
+        if (finalGames.isEmpty()) { // 완전 분산이 제약 때문에 불가능한 예외 상황에서만 이전 방식으로 대체
+            System.out.println("※ 완전 분산 배치 실패 → 이전 가중 추출 방식으로 대체합니다.");
+            finalGames = generateDistributionGames(topNumbers, finalScores, rankDistribution, filter,
+                    latestDraw, 5, cycleSet, coverList);
+        }
 
         System.out.println("----------------------------------------------------------");
-        System.out.println("⚙️ [최종 5게임 — 필출 후보 분산 배치(게임당 1개) + 고확률 필터 + 세로열 2개↓ + 주기300 필수 + 적합도 상위]");
+        System.out.println("⚙️ [최종 5게임 — 완전 분산(30칸 모두 다른 번호) + 필출 후보 게임당 1개 + 32 이상 게임당 2개↑ + 고확률 필터 + 세로열 2개↓]");
         System.out.println(filter.describe());
         {
             Set<Integer> inGames = new HashSet<>();
@@ -337,6 +344,9 @@ public class LottoPatternAnalyzer {
                     (appliedTier == null ? "" : String.format(" (적용단계 중복≤%d·등장≤%d)",
                             appliedTier[0], appliedTier[1])),
                     (hot.isEmpty() ? "" : " · 3게임↑ 등장: " + hot));
+            double[] odds = portfolioOdds(finalGames);
+            System.out.printf("※ 전수 계산: 서로 다른 번호 %d개 · 한 게임이라도 3개↑ %.2f%% · 2개↑ %.2f%% · 1개↑ %.2f%%\n",
+                    freq.size(), odds[3] * 100, odds[2] * 100, odds[1] * 100);
         }
         System.out.println("==========================================================");
     }
@@ -585,6 +595,71 @@ public class LottoPatternAnalyzer {
                 "적용 필터(이력 기반 고확률): 합계 %d~%d · 홀수 %d~%d개 · 저수(≤22) %d~%d개 · 연속쌍 %d~%d · AC %d~%d · 끝수 %d종↑",
                 sumLo, sumHi, oddLo, oddHi, lowLo, lowHi, consLo, consHi, acLo, acHi, ldLo);
         }
+    }
+
+    // 고액 당첨 시 나눠 갖는 인원을 줄이려는 기준선. 생일(1~31)로 고르는 사람이 많다는 통념에 근거한
+    // 가정이며, 당첨 확률 자체에는 영향이 없다.
+    private static final int HIGH_NUMBER = 32;
+    private static final int MIN_HIGH_PER_GAME = 2;
+
+    // 완전 분산 배치: 5게임 30칸을 서로 다른 번호 30개로 채운다.
+    //  어떤 번호를 고르든 한 게임의 당첨 확률은 같지만, 게임끼리 번호가 겹치면 함께 맞고 함께 틀려
+    //  '한 게임이라도 맞을' 확률이 깎인다. 겹침을 0으로 만들어 그 손실을 없앤다.
+    //  번호 30개 = 필출 후보 + 32 이상 + 종합 순위 상위 (제외수는 맨 뒤로 밀려 빠진다).
+    //  시드가 기준 회차라 같은 데이터면 항상 같은 게임이 나온다. 배치가 불가능하면 빈 리스트.
+    private static List<List<Integer>> generateSpreadGames(
+            List<Integer> rankedNumbers, Map<Integer, Double> finalScores, GameFilter filter,
+            LottoDraw latestDraw, List<Integer> coverList) {
+        final int games = 5;
+        if (coverList.size() != games) return new ArrayList<>();
+        Set<Integer> pool = new LinkedHashSet<>(coverList);
+        for (int n : rankedNumbers)
+            if (n >= HIGH_NUMBER && finalScores.getOrDefault(n, 0.0) > -1000) pool.add(n);
+        for (int n : rankedNumbers) if (pool.size() < games * 6) pool.add(n);
+        List<Integer> free = new ArrayList<>(pool);
+        free.removeAll(coverList);
+
+        Set<List<Integer>> latestConsecutive = new HashSet<>();
+        int[] ln = latestDraw.nums;
+        for (int i = 0; i < ln.length - 1; i++)
+            if (ln[i + 1] == ln[i] + 1) latestConsecutive.add(Arrays.asList(ln[i], ln[i + 1]));
+
+        Random rnd = new Random(latestDraw.drawNo);
+        for (int attempt = 0; attempt < 2_000_000; attempt++) {
+            Collections.shuffle(free, rnd);
+            List<List<Integer>> picked = new ArrayList<>();
+            for (int g = 0; g < games; g++) {
+                List<Integer> game = new ArrayList<>(free.subList(g * 5, g * 5 + 5));
+                game.add(coverList.get(g));
+                Collections.sort(game);
+                if (game.stream().filter(n -> n >= HIGH_NUMBER).count() < MIN_HIGH_PER_GAME
+                        || maxLottoColumnCount(game) >= 3
+                        || containsConsecutivePair(game, latestConsecutive)
+                        || !filter.passes(game)) break;
+                picked.add(game);
+            }
+            if (picked.size() == games) return picked;
+        }
+        return new ArrayList<>();
+    }
+
+    // 가능한 당첨번호 C(45,6)=8,145,060가지를 전부 대입해, 한 게임이라도 t개 이상 맞을 확률을 [t]에 담아 반환.
+    private static double[] portfolioOdds(List<List<Integer>> games) {
+        long[] masks = games.stream()
+                .mapToLong(g -> g.stream().mapToLong(n -> 1L << (n - 1)).sum()).toArray();
+        long[] best = new long[7];
+        long total = 0;
+        for (long w = 63; w < (1L << 45); total++) {
+            int hit = 0;
+            for (long m : masks) hit = Math.max(hit, Long.bitCount(w & m));
+            best[hit]++;
+            long low = w & -w, r = w + low; // 비트 6개짜리 다음 조합
+            w = (((r ^ w) >>> 2) / low) | r;
+        }
+        double[] odds = new double[7];
+        long acc = 0;
+        for (int t = 6; t >= 0; t--) { acc += best[t]; odds[t] = (double) acc / total; }
+        return odds;
     }
 
     // 분포 비례 가중 추출 + 고확률 필터 + 적합도 상위 채택으로 게임을 생성한다.
@@ -1333,7 +1408,7 @@ public class LottoPatternAnalyzer {
 
     // 진단: 대상 lo~hi 각 회차를 직전 데이터로 예측한 순위에서, 순위별(1~45) 추천 번호가
     // 그 회차 당첨번호로 재출현한 횟수와 회차 목록을 집계한다. (파싱 가능한 형식으로 출력)
-    private static void runRankHits(List<LottoDraw> all, int lo, int hi) {
+    private static void runRankHits(List<LottoDraw> all, int lo, int hi, boolean hitsOnly) {
         Map<Integer, Integer> idxOf = new HashMap<>();
         for (int i = 0; i < all.size(); i++) idxOf.put(all.get(i).drawNo, i);
 
@@ -1373,6 +1448,8 @@ public class LottoPatternAnalyzer {
         System.out.printf("총 재출현 %d개 (=%d회×6) · 순위당 평균 %.2f개 (무작위 기대 %.2f)\n",
                 total, nDraws, (double) total / 45, nDraws * 6.0 / 45);
         System.out.println("==========================================================");
+
+        if (hitsOnly) return;
 
         // ── 다음 회차(hi+1) 예측 순위 산정: 각 순위에 어떤 실제 번호가 놓이는지 매핑 ──
         int nextDraw = hi + 1;

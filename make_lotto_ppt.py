@@ -18,10 +18,13 @@ LottoPatternAnalyzer 콘솔 출력을 파싱해 분석리포트 PPT를 만든다
       python3 make_lotto_ppt.py --full   (상세 통계 슬라이드 전체 포함)
 출력:  로또_분석리포트.pptx (프로젝트 루트)
 """
+import hashlib
+import json
 import math
 import os
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 import sys
 import zipfile
 
@@ -29,6 +32,11 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 CP = os.path.join(ROOT, "out", "production", "mskim")
 CSV_PATH = os.path.join(ROOT, "src", "resources", "lotto.csv")
 GAP_REPEAT_WINDOW = 195
+MEASURE_JOBS = 3         # 실측 구간을 나눠 동시에 돌릴 개수(회차별 계산이 서로 독립)
+# 이전 방식(1227~1255회 리포트 27개, 게임끼리 번호가 겹침)의 구성별 전수 계산 확률 평균(%)
+PREV_ODDS = {3: 9.19, 2: 47.50, 1: 90.66}
+PREV_DISTINCT = 15
+MEASURE_CACHE = os.path.join(ROOT, "out", "rankhits_cache.json")  # 회차별 실측 저장(지워도 다시 계산됨)
 MEASURE_WINDOW = 300     # 필출 후보 실측 커버율 산정 창(회)
 FULL = "--full" in sys.argv  # --full: 기존 상세 통계 슬라이드 전체(26장) 포함
 
@@ -220,6 +228,11 @@ def parse(out):
     r["cover"] = [int(x) for x in m[1].split(",")] if m else []
     m = re.search(r"필출 커버: 후보 (\d+)개 중 (\d+)개.*?확률 ([\d.]+)%(.*)", out)
     r["cover_res"] = (int(m[1]), int(m[2]), m[3], m[4].strip()) if m else None
+
+    # 5게임 구성의 전수 계산 확률
+    m = re.search(r"전수 계산: 서로 다른 번호 (\d+)개.*?3개↑ ([\d.]+)%.*?2개↑ ([\d.]+)%.*?1개↑ ([\d.]+)%", out)
+    r["distinct"] = int(m[1]) if m else None
+    r["odds"] = {3: float(m[2]), 2: float(m[3]), 1: float(m[4])} if m else {}
 
     r["games"] = []  # (라벨, [번호6])
     for ln in out.splitlines():
@@ -756,6 +769,69 @@ def cover_prob(k):
     return 1 - math.comb(45 - k, 6) / math.comb(45, 6)
 
 
+def measure_keys(draws):
+    """{회차: 지문}. 지문 = 컴파일된 분석기 + 그 회차까지의 당첨번호.
+    분석기를 고치거나 과거 번호를 정정하면 지문이 달라져 해당 회차가 다시 계산된다."""
+    h = hashlib.sha256()
+    for name in sorted(os.listdir(CP)):
+        if name.endswith(".class"):
+            with open(os.path.join(CP, name), "rb") as f:
+                h.update(name.encode() + hashlib.sha256(f.read()).digest())
+    keys = {}
+    for no in sorted(draws):
+        h.update(f"{no}:{sorted(draws[no])};".encode())
+        keys[no] = h.hexdigest()
+    return keys
+
+
+def load_measure_cache():
+    """{회차(str): [지문, [당첨번호 6개의 순위]]}. 없거나 깨졌으면 빈 dict."""
+    try:
+        with open(MEASURE_CACHE, encoding="utf-8") as f:
+            c = json.load(f)
+        return c if isinstance(c, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def run_measure(hi):
+    """최근 MEASURE_WINDOW회의 회차별 적중 순위 → (win, rows).
+    저장분을 재사용하고, 없는 회차만 MEASURE_JOBS개 구간으로 나눠 rankhits로 계산한다."""
+    lo = hi - MEASURE_WINDOW + 1
+    keys = measure_keys(load_draws())
+    want = [no for no in sorted(keys)[1:] if lo <= no <= hi]   # 첫 회차는 직전 데이터가 없어 제외
+    cache = load_measure_cache()
+    ranks = {no: cache[str(no)][1] for no in want if cache.get(str(no), [None])[0] == keys[no]}
+    todo = [no for no in want if no not in ranks]
+    print(f"실측: 저장분 {len(ranks)}회 재사용 / {len(todo)}회 계산")
+    if todo:
+        jobs = min(MEASURE_JOBS, len(todo))
+        chunks = [todo[len(todo) * i // jobs:len(todo) * (i + 1) // jobs] for i in range(jobs)]
+        with ThreadPoolExecutor(jobs) as ex:
+            parts = list(ex.map(lambda c: parse_rankhits(
+                run_analyzer(["rankhits", str(c[0]), str(c[-1]), "hitsonly"])), chunks))
+        new = {no: [] for no in todo}
+        for _, rows in parts:
+            for rk, _, ds in rows:
+                for d in ds:
+                    if d in new:
+                        new[d].append(rk)
+        bad = [no for no, v in new.items() if len(v) != 6]
+        if bad:
+            sys.exit(f"실측 파싱 실패: {bad[:5]}회 등 {len(bad)}회의 적중 순위가 6개가 아님")
+        ranks.update(new)
+        cache.update({str(no): [keys[no], v] for no, v in new.items()})
+        tmp = MEASURE_CACHE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cache, f)
+        os.replace(tmp, MEASURE_CACHE)
+    merged = {rk: [] for rk in range(1, 46)}
+    for no in want:
+        for rk in ranks[no]:
+            merged[rk].append(no)
+    return (lo, hi, len(want)), [(rk, len(d), d) for rk, d in merged.items()]
+
+
 def measured_cover(rows, win, ks):
     """rankhits 결과로 'k위까지 중 1개 이상 적중한 회차 수' 실측 → {k: (적중회차, 전체회차)}."""
     by = {rk: set(d) for rk, _, d in rows}
@@ -774,7 +850,7 @@ def slide_cover_summary(r):
     sh.append(textbox(fid, "title", 400000, 200000, W - 800000, 650000,
                       run(f"{r['next_no']}회차 필출 리포트", 2600, HDR, True))); fid += 1
     sh.append(textbox(fid, "sub", 400000, 820000, W - 800000, 360000,
-                      run(f"기준 {r['base_no']}회 · 필출 후보 {k}개를 5게임에 겹치지 않게 나눠 담음", 1300, "808080"))); fid += 1
+                      run(f"기준 {r['base_no']}회 · 5게임 {r.get('distinct') or '?'}칸을 모두 다른 번호로 채운 완전 분산 구성", 1300, "808080"))); fid += 1
 
     # 필출 후보 공(셀) 한 줄
     sh.append(textbox(fid, "ct", 400000, 1300000, W - 800000, 360000,
@@ -798,24 +874,24 @@ def slide_cover_summary(r):
                       {"t": f"{sum(1 for n in nums if n in cov)}개", "sz": 1100}])
     sh.append(gtable(fid, "gtbl", 400000, y + 380000, [800000, 3700000, 900000], grows, row_h=360000)); fid += 1
 
-    # 개수별 확률 비교
+    # 구성별 당첨 확률 비교 (814만 조합 전수 계산)
     rx = 6500000
-    sh.append(textbox(fid, "pt", rx, y, 5300000, 340000, run("고르는 개수별 '1개 이상 출현' 확률", 1400, "C00000", True))); fid += 1
-    ms = r.get("measured") or {}
-    n_ms = next(iter(ms.values()))[1] if ms else 0
-    prows = [hdr_cells(["개수", "이론", f"실측(최근 {n_ms}회)" if n_ms else "실측"], sz=1000)]
-    for kk in sorted(set([3, 5, 10, 15, k])):
-        cur = kk == k
-        m = ms.get(kk)
-        prows.append([{"t": f"{kk}개" + (" ◀ 현재" if cur else ""), "sz": 1100, "bold": cur,
-                       "font": "E36C09" if cur else "333333"},
-                      {"t": f"{cover_prob(kk)*100:.1f}%", "sz": 1100, "bold": cur},
-                      {"t": f"{m[0]/m[1]*100:.1f}%" if m and m[1] else "-", "sz": 1100, "bold": cur}])
+    sh.append(textbox(fid, "pt", rx, y, 5300000, 340000, run("5게임 중 하나라도 맞을 확률", 1400, "C00000", True))); fid += 1
+    od = r.get("odds") or {}
+    prows = [hdr_cells(["한 게임에서", "이전 방식", "이번 구성"], sz=1000)]
+    for t, lab in ((3, "3개 이상 (5등↑)"), (2, "2개 이상"), (1, "1개 이상")):
+        prows.append([{"t": lab, "sz": 1100, "bold": True},
+                      {"t": f"{PREV_ODDS[t]:.1f}%", "sz": 1100},
+                      {"t": f"{od[t]:.1f}%" if t in od else "-", "sz": 1200, "bold": True, "font": "E36C09"}])
+    prows.append([{"t": "서로 다른 번호", "sz": 1100, "bold": True},
+                  {"t": f"평균 {PREV_DISTINCT}개", "sz": 1100},
+                  {"t": f"{r.get('distinct') or '-'}개", "sz": 1200, "bold": True, "font": "E36C09"}])
     sh.append(gtable(fid, "ptbl", rx, y + 380000, [1900000, 1500000, 1900000], prows, row_h=360000)); fid += 1
 
-    note = ("근거: 3개 고르는 방법 24가지를 과거 데이터로 검증(앞 구간에서 고르고 뒤 구간에서 확인)한 결과, "
-            "어떤 방법도 무작위(35.6%)를 넘지 못함. 확률을 바꾸는 실제 수단은 후보 개수뿐(많을수록 ↑) — "
-            f"후보 {k}개를 5게임에 빠짐없이 나눠 담음. 로또는 독립 난수 — 확률이며 보장이 아님.")
+    note = ("근거: 가능한 당첨번호 8,145,060가지를 전부 대입해 계산. 이전 방식은 1227~1255회 리포트 27개의 평균. "
+            "오른 이유는 번호를 더 잘 맞혀서가 아니라 게임끼리 겹치던 번호를 없앴기 때문이며, 한 게임의 당첨 확률과 1등 확률(5게임 약 163만분의 1)은 그대로임. "
+            "32 이상을 게임당 2개 이상 넣은 것은 생일 번호(1~31)를 피해 당첨금을 나눌 사람을 줄이려는 가정. "
+            "11.9%도 10번 중 약 9번은 5등조차 안 된다는 뜻.")
     sh.append(textbox(fid, "note", 400000, 5250000, W - 800000, 900000, run(note, 1050, "808080"))); fid += 1
     return wrap_slide(sh)
 
@@ -1574,7 +1650,11 @@ def theme_xml():
 
 
 def main():
-    out = run_analyzer()
+    # 본 분석과 실측은 서로 독립이라 동시에 실행한다.
+    last_no = max(load_draws())
+    with ThreadPoolExecutor(2) as ex:
+        f_main, f_meas = ex.submit(run_analyzer), ex.submit(run_measure, last_no)
+        out, (mwin, mrows) = f_main.result(), f_meas.result()
     r = parse(out)
     if not r["games"]:
         sys.exit("게임 파싱 실패")
@@ -1582,8 +1662,6 @@ def main():
           f"순위 {len(r['rank'])}행 / 게임 {len(r['games'])}")
 
     # 필출 후보 실측: 현 시스템 순위로 최근 MEASURE_WINDOW회를 워크포워드 재계산해 k위까지 커버율 집계
-    hi = r["base_no"]
-    mwin, mrows = parse_rankhits(run_analyzer(["rankhits", str(hi - MEASURE_WINDOW + 1), str(hi)]))
     r["measured"] = measured_cover(mrows, mwin, sorted(set([3, 5, 10, 15, len(r["cover"])])))
     print("실측 커버: " + " · ".join(f"{k}개 {a}/{b}" for k, (a, b) in r["measured"].items()))
 
