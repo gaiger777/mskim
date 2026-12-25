@@ -124,7 +124,43 @@ public class ShiftFormulaMiner {
                 g.bundle().subList(0, Math.min(1, g.bundle().size())))).toList());
     }
 
+    /** 그룹 하나에 공식 1개를 적용한 과거 사례 전부: rows = {쌍이 나온 회차, 공식이 가리킨 번호(1~45 밖이면 0), 다음 회차 적중 1/0}. */
+    record Cases(int a, int b, List<int[]> rows) {
+        long hits() { return rows.stream().filter(x -> x[2] == 1).count(); }
+    }
+
+    /** 15그룹의 맞은 횟수를 합쳐 가장 많이 맞은 공식 1개와 그 사례 전부(화면 표시용, 후보 선정에는 쓰지 않음). */
+    private void pooled(Result r, List<LottoPatternAnalyzer.LottoDraw> h) {
+        int now = h.size() - 1, best = -1, top = -1;
+        List<List<Integer>> occ = new ArrayList<>();
+        for (Group g : r.groups) occ.add(at.getOrDefault(g.a() * 46 + g.b(), List.of()));
+        for (int id = 0; id < FORMULAS; id++) {
+            if (apply(id, now) == 0) continue;
+            int t = 0;
+            for (List<Integer> o : occ) for (int s : o) t += hit(id, s);
+            if (t > top) { top = t; best = id; }
+        }
+        if (best < 0) return;
+        r.pool = new Formula(best, apply(best, now), top);
+        r.cases = new ArrayList<>();
+        Set<Integer> once = new TreeSet<>();
+        for (int i = 0; i < occ.size(); i++) {
+            List<int[]> rows = new ArrayList<>();
+            for (int s : occ.get(i)) { once.add(s); rows.add(new int[]{h.get(s).drawNo, apply(best, s), hit(best, s)}); }
+            r.cases.add(new Cases(r.groups.get(i).a(), r.groups.get(i).b(), rows));
+        }
+        r.onceN = once.size();
+        for (int s : once) r.onceHit += hit(best, s);
+        for (int s = LAGS - 1; s < now; s++) if (apply(best, s) > 0) { r.everyN++; r.everyHit += hit(best, s); }
+    }
+
+    private int hit(int id, int s) {
+        int n = apply(id, s);
+        return n > 0 && (win[s + 1] >> n & 1) == 1 ? 1 : 0;
+    }
+
     static final class Result {
+        Formula pool; List<Cases> cases; int onceN, onceHit, everyN, everyHit; // 합산 1위 공식 / 회차 중복 제거 / 모든 회차에 적용
         int sAny, s100, s20, newN, newAny, newSingle;  // 공식 1개 방식 성적 + SINGLE_FROM회부터 두 방식의 성적
         int base, n, any, top, hits, r100, r20;        // 후보 5개 성적
         int gN, gHit; double gExpect, gVar, gFit;      // 공식 묶음 성적: 채점 수, 적중, 무작위 기대, 분산, 찾을 때 적중률 합
@@ -164,6 +200,7 @@ public class ShiftFormulaMiner {
         r.groups = f.groups(last);
         r.picks = vote(r.groups);
         r.single = voteSingle(r.groups);
+        f.pooled(r, h);
         for (Map.Entry<Integer, List<Integer>> e : f.at.entrySet()) { // 1회부터 나온 모든 쌍에서 공식 1개의 최고 적중률
             List<Integer> occ = e.getValue();
             if (occ.size() < MIN_SEEN || occ.size() > 64) continue;
@@ -205,6 +242,14 @@ public class ShiftFormulaMiner {
         System.out.printf("공식한개 | %s | %d/%d | %d/100 | %d/20 | %d회부터 %d/%d | 현재 방식 %d/%d\n",
                 r.single.stream().sorted().map(String::valueOf).collect(Collectors.joining(", ")),
                 r.sAny, r.n, r.s100, r.s20, SINGLE_FROM, r.newSingle, r.newN, r.newAny, r.newN);
+        if (r.pool != null) {
+            System.out.printf("공식합산 | %s | %d | %d/%d | %d/%d | %d/%d\n", r.pool.text(), r.pool.number(), r.pool.hit(),
+                    r.cases.stream().mapToInt(c -> c.rows().size()).sum(), r.onceHit, r.onceN, r.everyHit, r.everyN);
+            for (Cases c : r.cases)
+                System.out.printf("공식사례 | %d·%d | %d/%d | %s\n", c.a(), c.b(), c.hits(), c.rows().size(), c.rows().stream()
+                        .map(x -> x[0] + "→" + (x[1] == 0 ? "-" : x[1]) + (x[2] == 1 ? "*" : "")).collect(Collectors.joining(" ")));
+            System.out.println("※ 공식합산 = 15그룹을 합쳐 가장 많이 맞은 공식 1개 | 이번 번호 | 합계 | 같은 회차 한 번씩만 | 모든 회차에 적용. 사례 = 쌍이 나온 회차→공식 번호, *는 다음 회차 당첨.");
+        }
         System.out.println("※ 공식한개 = 그룹마다 공식 1개만 쓴 비교용 5개 | 5개 중 1개↑ | 최근 100회 | 최근 20회 | 비교를 시작한 뒤의 성적. 5게임에는 반영하지 않음.");
         System.out.println("※ 공식성적 = 1순위 번호 | 5개 중 1개↑ | 최근 100회 | 최근 20회 | z. 매 회차 그 전 자료로만 공식을 다시 찾아 채점.");
         System.out.println("==========================================================");

@@ -14,7 +14,7 @@ LottoPatternAnalyzer 콘솔 출력을 파싱해 분석리포트 PPT를 만든다
 
 외부 라이브러리 없이 stdlib(zipfile)만으로 OOXML(.pptx)을 직접 작성한다.
 
-사용:  python3 make_lotto_ppt.py          (기본: 요약 5장 — 필출 요약 + ± 공식 + 동반 패턴 + 5개 후보군 종류별 + 5게임 용지)
+사용:  python3 make_lotto_ppt.py          (기본: 요약 6장 — 필출 요약 + ± 공식 + 공식 사례 + 동반 패턴 + 5개 후보군 종류별 + 5게임 용지)
       python3 make_lotto_ppt.py --full   (상세 통계 슬라이드 전체 포함)
 출력:  로또_분석리포트.pptx (프로젝트 루트)
 """
@@ -268,8 +268,8 @@ def parse_follow(out):
 
 
 def parse_shift(out):
-    """± 공식 탐색 출력 → {groups, picks, top, any, r100, r20, z, fit, real, rand, pairs, over90, best, best_text, one(공식 1개 방식)}. 없으면 None."""
-    s = {"groups": [], "picks": []}
+    """± 공식 탐색 출력 → {groups, picks, top, any, r100, r20, z, fit, real, rand, pairs, over90, best, best_text, one(공식 1개 방식), pool(합산 1위 공식), cases(그 사례 전부)}. 없으면 None."""
+    s = {"groups": [], "picks": [], "cases": []}
     pc = lambda t: float(re.search(r"([\d.]+)%", t)[1])
     frac = lambda t: tuple(int(x) for x in t.split("/"))
     for ln in out.splitlines():
@@ -286,6 +286,11 @@ def parse_shift(out):
             since, new = p[5].split("회부터")
             s["one"] = {"nums": [int(x) for x in p[1].split(",")], "any": frac(p[2]), "r100": frac(p[3]), "r20": frac(p[4]),
                         "since": int(since), "new": frac(new), "new_cur": frac(p[6].split()[-1])}
+        elif p[0] == "공식합산":
+            s["pool"] = {"text": p[1], "num": int(p[2]), "sum": frac(p[3]), "once": frac(p[4]), "every": frac(p[5])}
+        elif p[0] == "공식사례":
+            cs = [re.fullmatch(r"(\d+)→(\d+|-)(\*?)", x).groups() for x in p[3].split()]
+            s["cases"].append((p[1], frac(p[2]), [(int(no), n, bool(ok)) for no, n, ok in cs]))
         elif p[0] == "공식단독":
             s.update(pairs=int(p[1]), over90=int(p[2]), best=pc(p[3]), best_text=p[4])
     return s if s["picks"] and "any" in s and "best" in s and "one" in s else None
@@ -990,6 +995,38 @@ def slide_shift(r):
             f"아무 번호나 같은 개수 고른 것({s['rand']:.1f}%)과 "
             + ("구별되지 않음. 참고용." if s["z"] < 2.33 else "비교해 후보 5개 성적이 높았음. 다음 회차를 보장하지는 않음."))
     sh.append(textbox(fid, "note", 400000, 6190000, W - 800000, 560000, run(note, 1000, "808080"))); fid += 1
+    return wrap_slide(sh)
+
+
+def slide_shift_cases(r):
+    """합산 1위 공식 1장: 15그룹의 모든 사례(쌍이 나온 회차 → 공식이 가리킨 번호)와 적중 표시."""
+    s = r["shift"]; pool = s["pool"]; sh, fid = [], 2
+    pct = lambda t: f"{t[0]}/{t[1]} ({t[0] / t[1] * 100:.1f}%)" if t[1] else "-"
+    sh.append(textbox(fid, "title", 400000, 130000, W - 800000, 500000,
+                      run(f"공식 1개의 모든 사례 — '{pool['text']}' (이번 번호 {pool['num']:02d})", 2200, HDR, True))); fid += 1
+    sh.append(textbox(fid, "sub", 400000, 620000, W - 800000, 320000,
+                      run("칸 위 = 쌍이 나온 회차, 아래 = 그때 공식이 가리킨 번호 · ", 1150, "808080")
+                      + run("주황 = 바로 다음 회차 당첨번호에 나옴(맞음)", 1150, "E36C09", True)
+                      + run(f" · 전체 {pct(pool['sum'])}", 1150, "808080"))); fid += 1
+
+    n = max(len(c) for _, _, c in s["cases"])
+    lab, cnt = 560000, 640000
+    cw = min(400000, (W - 1300000 - lab - cnt) // max(n, 1))   # 뷰어가 칸을 조금 넓게 그려도 넘치지 않게 여백을 둔다
+    sz = 750 if cw >= 360000 else 600
+    rows = [hdr_cells(["그룹", "맞음/횟수"] + [str(i) for i in range(1, n + 1)], sz=750)]
+    for pair, (h, c), cs in s["cases"]:
+        row = [{"t": pair, "sz": 900, "bold": True}, {"t": f"{h}/{c}", "sz": 900, "bold": True, "font": "C00000"}]
+        for no, num, ok in cs:
+            row.append({"runs": run(str(no), sz - 100, "FFFFFF" if ok else "808080") + f'<a:br><a:rPr lang="ko-KR" sz="{sz - 100}"/></a:br>'
+                                + run(num if num == "-" else f"{int(num):02d}", sz + 150, "FFFFFF" if ok else "333333", True),
+                        "fill": "E36C09" if ok else None})
+        rows.append(row + [{"t": ""}] * (n - len(cs)))
+    sh.append(gtable(fid, "cases", 300000, 980000, [lab, cnt] + [cw] * n, rows, row_h=318000)); fid += 1
+
+    note = (f"※ 15그룹을 합쳐 가장 많이 맞은 공식 1개의 사례. 한 회차에 쌍이 여러 개 들어 있으면 여러 그룹에 중복돼, 한 번씩만 세면 {pct(pool['once'])}. "
+            f"같은 공식을 쌍과 상관없이 모든 회차에 적용하면 {pct(pool['every'])}, 무작위는 {6 / 45 * 100:.1f}%. "
+            f"공식 {3 * 7 * 21}개 중 과거에 가장 잘 맞은 것을 고른 값이라 다음 회차를 보장하지 않음.")
+    sh.append(textbox(fid, "note", 400000, 6200000, W - 800000, 560000, run(note, 1000, "808080"))); fid += 1
     return wrap_slide(sh)
 
 
@@ -1829,8 +1866,11 @@ def main():
     r["measured"] = measured_cover(mrows, mwin, sorted(set([3, 5, 10, 15, len(r["cover"])])))
     print("실측 커버: " + " · ".join(f"{k}개 {a}/{b}" for k, (a, b) in r["measured"].items()))
 
-    if not FULL:   # 기본: 요약 5장 (필출 요약 + ± 공식 + 동반 패턴 + 5개 후보군 종류별 + 5게임 용지)
-        write_pptx(r, [slide_cover_summary(r)] + ([slide_shift(r)] if r.get("shift") else [])
+    shift_slides = [slide_shift(r)] if r.get("shift") else []
+    if shift_slides and r["shift"].get("pool") and r["shift"]["cases"]:
+        shift_slides.append(slide_shift_cases(r))
+    if not FULL:   # 기본: 요약 6장 (필출 요약 + ± 공식 + 공식 사례 + 동반 패턴 + 5개 후보군 종류별 + 5게임 용지)
+        write_pptx(r, [slide_cover_summary(r)] + shift_slides
                    + ([slide_follow(r)] if r.get("follow") else [])
                    + [slide_cover_kinds(r), slide_games(r)])
         return
@@ -1856,7 +1896,7 @@ def main():
     print("간격컷스윕: " + " ".join(f"N{x['cut']}={x['hit']}/{x['total']}" for x in gc_rows))
 
     rank2num = {int(t[0]): t[1] for t in r["rank"]}
-    slides = [slide_summary(r)] + ([slide_shift(r)] if r.get("shift") else [])
+    slides = [slide_summary(r)] + shift_slides
     slides += [slide_follow(r)] if r.get("follow") else []
     slides += slides_ranking(r)
     slides += [slide_games(r)]
